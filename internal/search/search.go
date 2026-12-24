@@ -233,10 +233,10 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	}
 	// 在重试循环外拒绝已生成的残缺答案，避免同一搜索再次计费。
 	if completion.State != grok.StateComplete {
-		return nil, &grok.Error{Code: grok.CodeIncomplete, Message: fmt.Sprintf("%s: %s", completion.State, completion.Detail)}
+		return nil, &grok.Error{Code: grok.CodeIncomplete, Message: fmt.Sprintf("%s: %s", completion.State, completion.Detail), Sent: true, RequestID: completion.RequestID}
 	}
 	if completion.FinishReason == "" {
-		return nil, &grok.Error{Code: grok.CodeIncomplete, Message: "search ended without a finish_reason"}
+		return nil, &grok.Error{Code: grok.CodeIncomplete, Message: "search ended without a finish_reason", Sent: true, RequestID: completion.RequestID}
 	}
 	// Separate the answer from its citations and normalize heterogeneous
 	// upstream source formats into one consistent list. When no citations are
@@ -363,8 +363,8 @@ func retryAfterHint(err error) (time.Duration, bool) {
 }
 
 // isRetryable reports whether err warrants a retry. A circuit-open error is
-// never retried (fail fast); otherwise the grok client's own retryable
-// classification governs (timeout / connect / 5xx / rate limit / empty).
+// never retried (fail fast); otherwise the grok client decides: it marks an
+// error retryable only when the generation was certainly not processed.
 func isRetryable(err error) bool {
 	if errors.Is(err, resilience.ErrCircuitOpen) {
 		return false

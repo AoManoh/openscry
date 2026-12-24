@@ -52,7 +52,11 @@ type Error struct {
 	Code      Code
 	Message   string
 	Status    int  // HTTP status when applicable; 0 otherwise
-	Retryable bool // hint for the resilience layer (retry/breaker classification)
+	Retryable bool // whether sending the same generation again is safe (see classifyTransportError / classifyStatusError)
+	// Sent 表示请求可能已经到达上游。生成按次计费，调用方据此判断再问一次会不会重复付费。
+	Sent bool
+	// RequestID 是随请求发出的 X-Request-ID，用于在网关的请求记录里找到同一次调用。
+	RequestID string
 	// RetryAfter carries the upstream's Retry-After hint (parsed from the
 	// response header) on a 429/503. Zero means "no hint"; the resilience
 	// layer honors it as the backoff delay instead of blind exponential
@@ -61,10 +65,17 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
+	msg := fmt.Sprintf("grok[%s]: %s", e.Code, e.Message)
 	if e.Status != 0 {
-		return fmt.Sprintf("grok[%s] (HTTP %d): %s", e.Code, e.Status, e.Message)
+		msg = fmt.Sprintf("grok[%s] (HTTP %d): %s", e.Code, e.Status, e.Message)
 	}
-	return fmt.Sprintf("grok[%s]: %s", e.Code, e.Message)
+	if e.RetryAfter > 0 {
+		msg += fmt.Sprintf(" (upstream asks to retry after %s)", max(e.RetryAfter.Round(time.Second), time.Second))
+	}
+	if e.RequestID != "" {
+		msg += " [request_id=" + e.RequestID + "]"
+	}
+	return msg
 }
 
 // AsError extracts a *Error from err, unwrapping wrapped errors (errors.As)

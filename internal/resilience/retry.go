@@ -41,9 +41,9 @@ type RetryOptions struct {
 	OnRetry func(attempt int, err error, delay time.Duration)
 	// RetryAfter, when non-nil, extracts a server-requested delay from the
 	// error (e.g. an HTTP Retry-After hint). When it returns (d, true) with
-	// d > 0, that delay is honored instead of the computed exponential
-	// backoff (so we do not retry while still throttled), bounded by
-	// maxRetryAfter. A nil extractor falls back to normal backoff.
+	// d > 0, that delay replaces the computed exponential backoff. A delay
+	// above maxRetryAfter ends the retries, because coming back earlier than
+	// asked would only be refused again. A nil extractor uses normal backoff.
 	RetryAfter func(error) (time.Duration, bool)
 
 	// now / sleep are injectable for deterministic tests. nil uses the
@@ -83,6 +83,8 @@ func (o RetryOptions) normalized() RetryOptions {
 //   - exhausting MaxAttempts returns the last error;
 //   - an exhausted retry Budget stops further retries and returns the last
 //     error;
+//   - a delay that does not fit into the remaining ctx deadline returns the
+//     last error at once instead of sleeping until the deadline;
 //   - ctx cancellation during an attempt or backoff returns the last
 //     operation error if one exists, otherwise ctx.Err().
 func Retry[T any](ctx context.Context, opts RetryOptions, op func(context.Context) (T, error)) (T, error) {
@@ -110,21 +112,24 @@ func Retry[T any](ctx context.Context, opts RetryOptions, op func(context.Contex
 		if opts.IsRetryable == nil || !opts.IsRetryable(err) {
 			break
 		}
-		if opts.Budget != nil && !opts.Budget.tryTake(opts.now()) {
-			break
-		}
 
 		delay := backoffDelay(attempt, opts)
 		// A server-requested Retry-After hint wins over our guess: blind
 		// backoff (sub-second to seconds) would retry while still throttled.
-		// The hint is bounded by maxRetryAfter and the outer ctx deadline.
 		if opts.RetryAfter != nil {
 			if d, ok := opts.RetryAfter(err); ok && d > 0 {
-				if d > maxRetryAfter {
-					d = maxRetryAfter
-				}
 				delay = d
 			}
+		}
+		if delay > maxRetryAfter {
+			break
+		}
+		if deadline, ok := ctx.Deadline(); ok && delay >= time.Until(deadline) {
+			break
+		}
+		// 预算只在确定要重试时扣减，放弃重试的调用不占用其他调用的额度。
+		if opts.Budget != nil && !opts.Budget.tryTake(opts.now()) {
+			break
 		}
 		if opts.OnRetry != nil {
 			opts.OnRetry(attempt, err, delay)
@@ -139,11 +144,10 @@ func Retry[T any](ctx context.Context, opts RetryOptions, op func(context.Contex
 	return zero, lastErr
 }
 
-// maxRetryAfter caps how long a server-requested Retry-After hint can stall a
-// retry. It is deliberately larger than the default MaxDelay (which bounds
-// blind backoff) because an explicit upstream throttle signal warrants a
-// longer, honored wait — still bounded so a pathological header cannot hang
-// the call, and the outer per-operation ctx deadline bounds it further.
+// maxRetryAfter is the longest server-requested wait that is worth honoring
+// inside one call. It is deliberately larger than the default MaxDelay (which
+// bounds blind backoff) because an explicit upstream throttle signal warrants
+// a longer wait. Beyond it the error is returned so the caller can decide.
 const maxRetryAfter = 60 * time.Second
 
 // backoffDelay computes the delay before the next retry. attempt is

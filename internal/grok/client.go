@@ -10,13 +10,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -151,6 +155,8 @@ type Completion struct {
 	State        CompletionState
 	FinishReason string
 	Detail       string
+	// RequestID 是本次请求的 X-Request-ID，响应不完整时由调用方写进错误。
+	RequestID string
 }
 
 // Complete performs a streaming chat/completions call with the given system
@@ -173,14 +179,14 @@ func (c *Client) CompleteWithTools(ctx context.Context, model, systemPrompt, use
 		return "", err
 	}
 	if res.State != StateComplete {
-		return "", &Error{Code: CodeIncomplete, Message: res.Detail}
+		return "", &Error{Code: CodeIncomplete, Message: res.Detail, Sent: true, RequestID: res.RequestID}
 	}
 	return res.Content, nil
 }
 
 // CompleteDetailed 是 CompleteWithTools 的完整版本：除正文外返回服务端工具
 // 调用计数、url_citation 注解与流完整性判定。搜索、抓取和规划分别按 State 处理异常。
-func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, userContent string, tools []string) (*Completion, error) {
+func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, userContent string, tools []string) (_ *Completion, retErr error) {
 	if _, ok := ctx.Deadline(); !ok && c.timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.timeout)
@@ -216,6 +222,22 @@ func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, user
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 
+	requestID := newRequestID()
+	if requestID != "" {
+		req.Header.Set("X-Request-ID", requestID)
+	}
+	// 请求头开始写出后，上游就可能已经受理并计费；此后的失败都不能自动重发。
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteHeaders: func() { sent.Store(true) },
+		WroteRequest: func(httptrace.WroteRequestInfo) { sent.Store(true) },
+	}))
+	defer func() {
+		if ge, ok := AsError(retErr); ok && sent.Load() {
+			ge.Sent, ge.RequestID = true, requestID
+		}
+	}()
+
 	// Bound concurrent upstream calls (no-op when the limiter is disabled).
 	// The slot is held for the whole streaming exchange — Do plus parseSSE —
 	// because a streaming response keeps the upstream connection busy until
@@ -228,7 +250,7 @@ func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, user
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, classifyTransportError(ctx, err)
+		return nil, classifyTransportError(ctx, err, sent.Load())
 	}
 	defer resp.Body.Close()
 
@@ -241,9 +263,11 @@ func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, user
 	if err != nil {
 		return nil, err
 	}
+	res.RequestID = requestID
 	res.Content = strings.TrimSpace(res.Content)
 	if res.Content == "" {
-		return nil, &Error{Code: CodeEmpty, Message: "upstream returned empty content", Retryable: res.State == StateComplete && res.FinishReason != ""}
+		// 空答案也是一次已经计费的生成，再发一次要重新付费，由调用方决定。
+		return nil, &Error{Code: CodeEmpty, Message: "upstream returned empty content"}
 	}
 	return res, nil
 }
@@ -267,7 +291,7 @@ func (c *Client) Ping(ctx context.Context) error {
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return classifyTransportError(ctx, err)
+		return classifyTransportError(ctx, err, false)
 	}
 	_ = resp.Body.Close()
 	return nil
@@ -349,7 +373,7 @@ func parseSSE(ctx context.Context, body io.Reader) (*Completion, error) {
 			if sb.Len() > 0 && ctx.Err() == nil {
 				return nil, &Error{Code: CodeIncomplete, Message: "stream interrupted before [DONE]"}
 			}
-			return nil, classifyTransportError(ctx, readErr)
+			return nil, classifyTransportError(ctx, readErr, true)
 		}
 	}
 }
@@ -408,23 +432,32 @@ func classifyAcquireError(ctx context.Context) error {
 	return &Error{Code: CodeOverloaded, Message: "upstream concurrency limit saturated: deadline elapsed before a slot was free"}
 }
 
-func classifyTransportError(ctx context.Context, err error) error {
+// classifyTransportError 归类没有得到完整响应的失败。只有请求确定没有写出（域名解析失败、
+// 连接被拒、TLS 握手失败）时才可以重发；已经写出的请求可能正在生成并计费，重发会重复付费。
+func classifyTransportError(ctx context.Context, err error, sent bool) error {
+	retryable, note := !sent && ctx.Err() == nil, ""
+	if sent {
+		note = " (the request had already been sent, so it was not repeated)"
+	}
 	switch {
 	case ctx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded):
-		return &Error{Code: CodeTimeout, Message: "request timed out: " + err.Error(), Retryable: true}
+		return &Error{Code: CodeTimeout, Message: "request timed out: " + err.Error() + note, Retryable: retryable}
 	case ctx.Err() == context.Canceled || errors.Is(err, context.Canceled):
 		return &Error{Code: CodeCanceled, Message: "request canceled: " + err.Error()}
 	default:
-		return &Error{Code: CodeConnect, Message: "connection error: " + err.Error(), Retryable: true}
+		return &Error{Code: CodeConnect, Message: "connection error: " + err.Error() + note, Retryable: retryable}
 	}
 }
 
+// classifyStatusError 归类非 2xx 响应。429 和 503 带 Retry-After 时，上游明确表示没有处理本次
+// 请求并给出了重试时间，等待后可以重发；其余失败（包括不带该头的 429 和 5xx）不重发，因为
+// 5xx 可能发生在生成之后，而没有等待时间的 429 立即重发只会继续加重限流。
 func classifyStatusError(status int, body, retryAfter string) error {
 	snippet := errorSnippet(body)
 	ra := parseRetryAfter(retryAfter)
 	switch {
 	case status == http.StatusTooManyRequests:
-		return &Error{Code: CodeRateLimit, Status: status, Message: "rate limited: " + snippet, Retryable: true, RetryAfter: ra}
+		return &Error{Code: CodeRateLimit, Status: status, Message: "rate limited: " + snippet, Retryable: ra > 0, RetryAfter: ra}
 	case status == http.StatusNotFound:
 		return &Error{Code: CodeModelUnavailable, Status: status, Message: "model or request rejected: " + snippet}
 	case status == http.StatusBadRequest:
@@ -437,7 +470,7 @@ func classifyStatusError(status int, body, retryAfter string) error {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return &Error{Code: CodeUpstreamStatus, Status: status, Message: "auth error: " + snippet}
 	case status >= 500:
-		return &Error{Code: CodeUpstreamStatus, Status: status, Message: "upstream server error: " + snippet, Retryable: true, RetryAfter: ra}
+		return &Error{Code: CodeUpstreamStatus, Status: status, Message: "upstream server error: " + snippet, Retryable: ra > 0 && status == http.StatusServiceUnavailable, RetryAfter: ra}
 	default:
 		return &Error{Code: CodeUpstreamStatus, Status: status, Message: "unexpected status: " + snippet}
 	}
@@ -475,6 +508,15 @@ func upstreamErrorCode(snippet string) string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(payload.Error.Code))
+}
+
+// newRequestID 生成随请求发出的编号。它只用于排查，取不到随机数时返回空串，请求照常发出。
+func newRequestID() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return ""
+	}
+	return "req_" + hex.EncodeToString(b[:])
 }
 
 // parseRetryAfter parses an HTTP Retry-After header value, which may be either
