@@ -221,8 +221,12 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 		gerr := s.breaker.Guard(func() error {
 			var e error
 			out, e = s.client.CompleteDetailed(c, model, prompt.SearchPrompt, userContent, s.tools)
+			// 流没有正常结束属于上游故障，要让熔断器看到；长度截断和内容过滤不是。
+			if e == nil && out.State == grok.StateUnconfirmed {
+				e = incompleteAnswer(out)
+			}
 			return e
-		}, isBreakerFailure)
+		}, breakerOutcome)
 		return out, gerr
 	})
 	if useRef {
@@ -231,12 +235,8 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 在重试循环外拒绝已生成的残缺答案，避免同一搜索再次计费。
-	if completion.State != grok.StateComplete {
-		return nil, &grok.Error{Code: grok.CodeIncomplete, Message: fmt.Sprintf("%s: %s", completion.State, completion.Detail), Sent: true, RequestID: completion.RequestID}
-	}
-	if completion.FinishReason == "" {
-		return nil, &grok.Error{Code: grok.CodeIncomplete, Message: "search ended without a finish_reason", Sent: true, RequestID: completion.RequestID}
+	if err := incompleteAnswer(completion); err != nil {
+		return nil, err
 	}
 	// Separate the answer from its citations and normalize heterogeneous
 	// upstream source formats into one consistent list. When no citations are
@@ -308,6 +308,19 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	return result, nil
 }
 
+// incompleteAnswer 把没有正常结束的响应变成错误，正常结束时返回 nil。这些内容已经生成并计费，
+// 错误不标为可重试，避免同一搜索再次付费。
+func incompleteAnswer(c *grok.Completion) error {
+	msg := fmt.Sprintf("%s: %s", c.State, c.Detail)
+	if c.State == grok.StateComplete {
+		if c.FinishReason != "" {
+			return nil
+		}
+		msg = "search ended without a finish_reason"
+	}
+	return &grok.Error{Code: grok.CodeIncomplete, Message: msg, Sent: true, RequestID: c.RequestID}
+}
+
 var numericTitle = regexp.MustCompile(`^\d+$`)
 
 // NoSourcesWarning 是答案不含任何可解析引用、且上游未报告任何服务端工具调用
@@ -375,32 +388,31 @@ func isRetryable(err error) bool {
 	return false
 }
 
-// isBreakerFailure reports whether err should count against the circuit
-// breaker. Only transport-health failures count: timeout, connection, rate
-// limit and 5xx. A model error, empty result, auth error or client
-// cancellation is NOT an upstream-health signal and must not trip the
-// breaker — otherwise a single bad model name could blackhole all traffic.
+// breakerOutcome rates a failed search for the circuit breaker. Transport and
+// server-side failures count: timeout, connection, rate limit, 5xx and a
+// stream that broke after it started. A model error, empty result, auth error,
+// client cancellation or local queueing timeout says nothing about the
+// upstream's health, so it must neither trip the breaker (a single bad model
+// name could blackhole all traffic) nor close it again.
 //
-// Known limitation: the breaker is process-wide and a
-// persistent upstream 5xx counts as a failure regardless of which model
-// produced it. Under the single-model norm this is correct (it sheds load
-// from a broken upstream); only when callers mix models via per-call
-// overrides could a 5xx-ing model trip the shared breaker for healthy
-// models. Keying the breaker per model is not implemented.
-func isBreakerFailure(err error) bool {
-	if errors.Is(err, resilience.ErrCircuitOpen) {
-		return false
-	}
+// Known limitation: the breaker is process-wide and a persistent upstream 5xx
+// counts as a failure regardless of which model produced it. With a single
+// configured model this is correct (it sheds load from a broken upstream);
+// only when callers mix models via per-call overrides could a 5xx-ing model
+// trip the shared breaker for healthy models.
+func breakerOutcome(err error) resilience.Outcome {
 	ge, ok := grok.AsError(err)
 	if !ok {
-		return false
+		return resilience.Neutral
 	}
 	switch ge.Code {
-	case grok.CodeTimeout, grok.CodeConnect, grok.CodeRateLimit:
-		return true
+	case grok.CodeTimeout, grok.CodeConnect, grok.CodeRateLimit, grok.CodeIncomplete, grok.CodeDecode:
+		return resilience.Failure
 	case grok.CodeUpstreamStatus:
-		return ge.Status >= 500
-	default:
-		return false
+		// Status 为 0 表示响应已开始、上游在流中报错。
+		if ge.Status >= 500 || ge.Status == 0 {
+			return resilience.Failure
+		}
 	}
+	return resilience.Neutral
 }

@@ -72,11 +72,10 @@ func (c BreakerConfig) normalized() BreakerConfig {
 // on doomed requests.
 //
 // Crucially, only transport-class failures (timeout, connect, 5xx, rate
-// limit) should be reported as failures via OnResult / classified as
-// failure by Guard's isFailure. Client/model errors such as
-// model_unavailable indicate a bad request, not an unhealthy upstream, and
-// MUST NOT trip the breaker — otherwise one malformed model name could
-// blackhole all traffic.
+// limit, a broken stream) should be classified as Failure. Client/model
+// errors such as model_unavailable indicate a bad request, not an unhealthy
+// upstream, and MUST NOT trip the breaker — otherwise one malformed model
+// name could blackhole all traffic.
 //
 // A Breaker is safe for concurrent use.
 type Breaker struct {
@@ -89,6 +88,9 @@ type Breaker struct {
 	openedAt            time.Time
 	halfOpenProbes      int
 	halfOpenSuccesses   int
+	// epoch 在每次状态切换时递增。放行时记下它，结果返回时若已改变，说明这次调用属于
+	// 切换之前，不能用来判断当前状态。
+	epoch uint64
 }
 
 // NewBreaker constructs a closed breaker.
@@ -109,83 +111,95 @@ func (b *Breaker) State() BreakerState {
 	return b.state
 }
 
-// Allow reports whether a call may proceed. In half-open it admits up to
-// HalfOpenMaxProbes probes; callers that receive true MUST eventually call
-// OnResult so the probe accounting stays balanced.
-func (b *Breaker) Allow() bool {
+// Outcome is what one guarded call says about the upstream's health.
+type Outcome int
+
+const (
+	// Neutral 表示这次调用说明不了上游是否健康，例如调用方取消、本地排队超时或模型名错误。
+	// 它既不累计失败，也不清零失败计数，更不能让半开的熔断器恢复放行。
+	Neutral Outcome = iota
+	// Success 表示上游正常完成了一次调用。
+	Success
+	// Failure 表示传输或服务端故障。
+	Failure
+)
+
+// Guard runs fn if the breaker admits it and records the outcome. A nil error
+// is a Success; any other error is rated by classify and returned to the
+// caller unchanged. Returns ErrCircuitOpen when the breaker rejects the call.
+func (b *Breaker) Guard(fn func() error, classify func(error) Outcome) error {
+	epoch, ok := b.admit()
+	if !ok {
+		return ErrCircuitOpen
+	}
+	// 用 defer 记录结果：fn 发生 panic 时按失败处理，半开状态的探测名额不会泄漏。
+	outcome := Failure
+	defer func() { b.record(epoch, outcome) }()
+	err := fn()
+	if err == nil {
+		outcome = Success
+	} else {
+		outcome = classify(err)
+	}
+	return err
+}
+
+// admit reports whether a call may proceed and under which epoch. In half-open
+// it admits up to HalfOpenMaxProbes concurrent probes.
+func (b *Breaker) admit() (uint64, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.maybeHalfOpen()
 	switch b.state {
 	case StateClosed:
-		return true
+		return b.epoch, true
 	case StateHalfOpen:
 		if b.halfOpenProbes < b.cfg.HalfOpenMaxProbes {
 			b.halfOpenProbes++
-			return true
+			return b.epoch, true
 		}
-		return false
-	default: // StateOpen
-		return false
 	}
+	return 0, false
 }
 
-// OnResult records the outcome of a call that Allow admitted. failure must
-// be true only for transport-class failures (see the Breaker doc comment).
-func (b *Breaker) OnResult(failure bool) {
+// record applies the outcome of an admitted call.
+func (b *Breaker) record(epoch uint64, outcome Outcome) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if epoch != b.epoch {
+		return
+	}
 	switch b.state {
 	case StateClosed:
-		if failure {
+		switch outcome {
+		case Failure:
 			b.consecutiveFailures++
 			if b.consecutiveFailures >= b.cfg.FailureThreshold {
 				b.trip()
 			}
-		} else {
+		case Success:
 			b.consecutiveFailures = 0
 		}
 	case StateHalfOpen:
-		if failure {
+		b.halfOpenProbes--
+		switch outcome {
+		case Failure:
 			// Any probe failure immediately reopens the breaker.
 			b.trip()
-		} else {
+		case Success:
 			b.halfOpenSuccesses++
 			if b.halfOpenSuccesses >= b.cfg.SuccessesToClose {
 				b.close()
 			}
 		}
-	case StateOpen:
-		// No call should have been admitted in the open state; ignore
-		// stray reports defensively.
 	}
-}
-
-// Guard runs fn if the breaker allows it and records the outcome. isFailure
-// classifies fn's error: true means a transport-class failure that should
-// count against the breaker; false (or a nil error) is treated as a healthy
-// outcome for breaker purposes (the error, if any, is still returned to the
-// caller unchanged). A nil isFailure treats every non-nil error as a
-// failure. Returns ErrCircuitOpen when the breaker rejects the call.
-func (b *Breaker) Guard(fn func() error, isFailure func(error) bool) error {
-	if !b.Allow() {
-		return ErrCircuitOpen
-	}
-	// Record the outcome via defer so that even if fn panics the half-open
-	// probe slot admitted by Allow is released (counted as a failure)
-	// instead of leaking and wedging the breaker.
-	var err error
-	fail := true
-	defer func() { b.OnResult(fail) }()
-	err = fn()
-	fail = err != nil && (isFailure == nil || isFailure(err))
-	return err
 }
 
 // maybeHalfOpen transitions open -> half-open once the cooldown elapses.
 // The caller must hold b.mu.
 func (b *Breaker) maybeHalfOpen() {
 	if b.state == StateOpen && b.now().Sub(b.openedAt) >= b.cfg.OpenDuration {
+		b.epoch++
 		b.state = StateHalfOpen
 		b.halfOpenProbes = 0
 		b.halfOpenSuccesses = 0
@@ -194,6 +208,7 @@ func (b *Breaker) maybeHalfOpen() {
 
 // trip moves the breaker to open. The caller must hold b.mu.
 func (b *Breaker) trip() {
+	b.epoch++
 	b.state = StateOpen
 	b.openedAt = b.now()
 	b.consecutiveFailures = 0
@@ -203,6 +218,7 @@ func (b *Breaker) trip() {
 
 // close moves the breaker to closed. The caller must hold b.mu.
 func (b *Breaker) close() {
+	b.epoch++
 	b.state = StateClosed
 	b.consecutiveFailures = 0
 	b.halfOpenProbes = 0
