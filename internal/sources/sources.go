@@ -15,8 +15,11 @@ package sources
 
 import (
 	"encoding/json"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Source is a single cited reference. URL is always present; Title and
@@ -32,11 +35,15 @@ type Source struct {
 }
 
 var (
-	urlPattern      = regexp.MustCompile(`https?://[^\s<>"'` + "`" + `，。、；：！？》）】)]+`)
-	mdLinkPattern   = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^)]+)\)`)
+	urlPattern      = regexp.MustCompile(`(?i)https?://(?:[^\s<>"'` + "`" + `，。、；：！？》）】()]|\([^\s<>"'()]*\))+`)
+	mdLinkPattern   = regexp.MustCompile(`(?i)(!?)\[([^\]\n]+)\]\((https?://(?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"\n]*")?\)`)
+	codePattern     = regexp.MustCompile("(?s)```.*?(?:```|\\z)|~~~.*?(?:~~~|\\z)|``[^\n]*?``|`[^`\n]*`")
+	detailsHeader   = regexp.MustCompile(`(?is)^<details\b[^>]*>\s*<summary[^>]*>([^<]+)</summary>`)
+	detailsOpen     = regexp.MustCompile(`(?i)<details\b`)
+	detailsEnd      = regexp.MustCompile(`(?i)</details>\s*$`)
 	headingPattern  = regexp.MustCompile(`(?im)^(?:#{1,6}\s*)?(?:\*\*|__)?\s*(?:sources?|references?|citations?|信源|参考资料|参考|引用|来源列表|来源)\s*[:：]?\s*(?:\*\*|__)?(?:\s*[（(][^)\n]*[)）])?\s*[:：]?\s*$`)
 	functionPattern = regexp.MustCompile(`(?im)(^|\n)\s*(sources|source|citations|citation|references|reference|citation_card|source_cards|source_card)\s*\(`)
-	inlineCitation  = regexp.MustCompile(`\[\[(\d+)\]\]\((https?://[^)\s]+)\)`)
+	inlineCitation  = regexp.MustCompile(`(?i)\[\[(\d+)\]\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)`)
 	listPrefix      = regexp.MustCompile(`^\s*(?:[-*]|\d+\.)\s*`)
 	trailingPunct   = ".,;:!?"
 
@@ -63,19 +70,49 @@ func Split(text string) (string, []Source) {
 	if raw == "" {
 		return "", nil
 	}
+	// 用等长占位内容排除代码中的示例链接，同时保留原始正文的字节位置。
+	masked := codePattern.ReplaceAllStringFunc(raw, func(code string) string {
+		if !strings.Contains(code, "://") {
+			return code
+		}
+		return strings.Repeat("\x00", len(code))
+	})
 	for _, strategy := range []func(string) (string, []Source, bool){
 		splitFunctionCall,
 		splitHeading,
 		splitDetailsBlock,
 		splitTailLinkBlock,
-		splitInlineCitations,
-		splitBodyMarkdownLinks,
 	} {
-		if answer, src, ok := strategy(raw); ok {
-			return answer, src
+		if answer, src, ok := strategy(masked); ok {
+			if answer == "" {
+				return raw, Merge(src, bodyLinks(masked))
+			}
+			return raw[:len(answer)], Merge(src, bodyLinks(answer))
 		}
 	}
-	return raw, nil
+	return raw, bodyLinks(masked)
+}
+
+// URLKey 只折叠协议和主机名大小写，路径、查询和片段仍用于区分引用。
+func URLKey(raw string) string {
+	if strings.ContainsAny(raw, "\\<>\"") || strings.ContainsFunc(raw, unicode.IsSpace) {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil ||
+		!strings.ContainsFunc(u.Hostname(), func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+		return ""
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return ""
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.ParseUint(p, 10, 16); err != nil || n == 0 {
+			return ""
+		}
+	}
+	u.Host = strings.ToLower(u.Host)
+	return u.String()
 }
 
 // Merge concatenates multiple source lists, deduplicating by URL while
@@ -87,10 +124,11 @@ func Merge(lists ...[]Source) []Source {
 	for _, list := range lists {
 		for _, item := range list {
 			url := strings.TrimSpace(item.URL)
-			if url == "" {
+			key := URLKey(url)
+			if key == "" {
 				continue
 			}
-			if idx, dup := seen[url]; dup {
+			if idx, dup := seen[key]; dup {
 				if merged[idx].Title == "" && strings.TrimSpace(item.Title) != "" {
 					merged[idx].Title = strings.TrimSpace(item.Title)
 				}
@@ -99,7 +137,7 @@ func Merge(lists ...[]Source) []Source {
 				}
 				continue
 			}
-			seen[url] = len(merged)
+			seen[key] = len(merged)
 			item.URL = url
 			merged = append(merged, item)
 		}
@@ -121,7 +159,7 @@ func splitFunctionCall(text string) (string, []Source, bool) {
 			continue
 		}
 		_ = closeParen
-		src := parseSourcesPayload(args)
+		src := Merge(parseSourcesPayload(args))
 		if len(src) == 0 {
 			continue
 		}
@@ -188,8 +226,11 @@ func splitHeading(text string) (string, []Source, bool) {
 		return "", nil, false
 	}
 	for i := len(matches) - 1; i >= 0; i-- {
-		start := matches[i][0]
-		src := extractSourcesFromText(text[start:])
+		start, end := matches[i][0], matches[i][1]
+		if !onlyLinks(text[end:]) {
+			continue
+		}
+		src := extractSourcesFromText(text[end:])
 		if len(src) == 0 {
 			continue
 		}
@@ -201,20 +242,21 @@ func splitHeading(text string) (string, []Source, bool) {
 
 // splitDetailsBlock handles a trailing <details>...</details> block.
 func splitDetailsBlock(text string) (string, []Source, bool) {
-	lower := strings.ToLower(text)
-	closeIdx := strings.LastIndex(lower, "</details>")
-	if closeIdx == -1 {
+	end := detailsEnd.FindStringIndex(text)
+	if end == nil {
 		return "", nil, false
 	}
-	if strings.TrimSpace(text[closeIdx+len("</details>"):]) != "" {
+	starts := detailsOpen.FindAllStringIndex(text[:end[0]], -1)
+	if len(starts) == 0 {
 		return "", nil, false
 	}
-	openIdx := strings.LastIndex(lower[:closeIdx], "<details")
-	if openIdx == -1 {
+	openIdx := starts[len(starts)-1][0]
+	block := text[openIdx:end[0]]
+	header := detailsHeader.FindStringSubmatch(block)
+	if header == nil || !headingPattern.MatchString(header[1]) || !onlyLinks(block[len(header[0]):]) {
 		return "", nil, false
 	}
-	block := text[openIdx : closeIdx+len("</details>")]
-	src := extractSourcesFromText(block)
+	src := extractSourcesFromText(block[len(header[0]):])
 	if len(src) < 2 {
 		return "", nil, false
 	}
@@ -262,51 +304,37 @@ func splitTailLinkBlock(text string) (string, []Source, bool) {
 	return answer, src, true
 }
 
-// splitInlineCitations harvests grok2api [[N]](url) inline markers. The full
-// answer is preserved because inline citations are part of the body's meaning.
-func splitInlineCitations(text string) (string, []Source, bool) {
-	matches := inlineCitation.FindAllStringSubmatch(text, -1)
-	if len(matches) == 0 {
-		return "", nil, false
-	}
-	seen := make(map[string]struct{})
+func bodyLinks(text string) []Source {
 	var src []Source
-	for _, m := range matches {
-		url := strings.TrimRight(strings.TrimSpace(m[2]), trailingPunct)
-		if url == "" {
-			continue
-		}
-		if _, dup := seen[url]; dup {
-			continue
-		}
-		seen[url] = struct{}{}
-		src = append(src, Source{URL: url})
+	for _, m := range inlineCitation.FindAllStringSubmatch(text, -1) {
+		src = append(src, Source{URL: m[2]})
 	}
-	if len(src) == 0 {
-		return "", nil, false
-	}
-	return text, src, true
+	return Merge(src, extractMarkdownLinks(text))
 }
 
-// splitBodyMarkdownLinks 是策略链的兜底：前面所有策略都未命中时，把正文里的普通
-// Markdown 链接 [文本](url) 收集为来源。为什么需要它：句尾带引用链接的正文不再被当成
-// 尾部链接块之后，这类答案若不产出来源，搜索层会报"检索已执行但答案没有可解析引用"，
-// 与答案明明带着链接的事实矛盾。正文原样返回，因为这些链接和 [[n]](url) 一样是句子
-// 的一部分。[[n]](url) 不会重复处理：只要存在一个，splitInlineCitations 就已命中返回，
-// 而且 mdLinkPattern 的链接文本不含 "]"，本身也匹配不上 "]]" 形态。
-func splitBodyMarkdownLinks(text string) (string, []Source, bool) {
-	src := extractMarkdownLinks(text)
-	if len(src) == 0 {
-		return "", nil, false
+// 来源标题后的限制条件也属于正文。只有每一行都能由来源列表表示时才删除该段。
+func onlyLinks(block string) bool {
+	for _, line := range strings.Split(block, "\n") {
+		if strings.TrimSpace(line) != "" && !isLinkOnlyLine(line) {
+			return false
+		}
 	}
-	return text, src, true
+	return true
 }
 
 // isLinkOnlyLine 判定一行是否只由链接组成。必须整行匹配而不是"行中含有链接即算"：
 // 正文句子常以引用链接收尾（"……尚未获官方确认。[官方公告](url)"），若按含有链接判定，
 // splitTailLinkBlock 会把这些带限制条件的正文当成来源列表整段删掉。
 func isLinkOnlyLine(line string) bool {
-	return linkOnlyLine.MatchString(strings.TrimSpace(listPrefix.ReplaceAllString(line, "")))
+	if !linkOnlyLine.MatchString(strings.TrimSpace(listPrefix.ReplaceAllString(line, ""))) {
+		return false
+	}
+	for _, raw := range extractUniqueURLs(line) {
+		if URLKey(raw) == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // parseSourcesPayload parses the args of a sources(...) call. It tries JSON
@@ -351,7 +379,7 @@ func normalizeSourceItems(items []any) []Source {
 	var out []Source
 	add := func(s Source) {
 		url := strings.TrimSpace(s.URL)
-		if url == "" || !(strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://")) {
+		if URLKey(url) == "" {
 			return
 		}
 		if _, dup := seen[url]; dup {
@@ -403,15 +431,15 @@ func extractMarkdownLinks(text string) []Source {
 	seen := make(map[string]struct{})
 	var src []Source
 	for _, m := range mdLinkPattern.FindAllStringSubmatch(text, -1) {
-		url := strings.TrimSpace(m[2])
-		if url == "" {
+		url := m[3]
+		if m[1] == "!" {
 			continue
 		}
 		if _, dup := seen[url]; dup {
 			continue
 		}
 		seen[url] = struct{}{}
-		src = append(src, Source{Title: strings.TrimSpace(m[1]), URL: url})
+		src = append(src, Source{Title: strings.TrimSpace(m[2]), URL: url})
 	}
 	return src
 }
@@ -420,18 +448,10 @@ func extractMarkdownLinks(text string) []Source {
 // then any remaining bare URLs, deduplicating by URL.
 func extractSourcesFromText(text string) []Source {
 	src := extractMarkdownLinks(text)
-	seen := make(map[string]struct{}, len(src))
-	for _, s := range src {
-		seen[s.URL] = struct{}{}
-	}
-	for _, url := range extractUniqueURLs(text) {
-		if _, dup := seen[url]; dup {
-			continue
-		}
-		seen[url] = struct{}{}
+	for _, url := range extractUniqueURLs(mdLinkPattern.ReplaceAllString(text, " ")) {
 		src = append(src, Source{URL: url})
 	}
-	return src
+	return Merge(src)
 }
 
 func extractUniqueURLs(text string) []string {

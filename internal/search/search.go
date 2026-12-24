@@ -309,7 +309,7 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 
 var (
 	numericTitle     = regexp.MustCompile(`^\d+$`)
-	inlineCitation   = regexp.MustCompile(`\[\[(\d+)\]\]\((https?://[^)\s]+)\)`)
+	inlineCitation   = regexp.MustCompile(`(?i)\[\[(\d+)\]\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)`)
 	repeatedCitation = regexp.MustCompile(`(\[\[\d+\]\]\([^)\s]+\))(?:\s*\[\[\d+\]\]\([^)\s]+\))+`)
 )
 
@@ -343,14 +343,11 @@ func renumberInlineCitations(answer string, srcs []sources.Source) string {
 	}
 	index := make(map[string]int, len(srcs))
 	for i, s := range srcs {
-		index[s.URL] = i + 1
+		index[sources.URLKey(s.URL)] = i + 1
 	}
 	return inlineCitation.ReplaceAllStringFunc(answer, func(m string) string {
 		sub := inlineCitation.FindStringSubmatch(m)
-		if n, ok := index[strings.TrimRight(sub[2], ".,;:!?")]; ok {
-			return fmt.Sprintf("[[%d]](%s)", n, sub[2])
-		}
-		if n, ok := index[sub[2]]; ok {
+		if n, ok := index[sources.URLKey(sub[2])]; ok {
 			return fmt.Sprintf("[[%d]](%s)", n, sub[2])
 		}
 		return m

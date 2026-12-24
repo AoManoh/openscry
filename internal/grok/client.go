@@ -93,7 +93,10 @@ type streamChunk struct {
 			Content string `json:"content"`
 			// Annotations 是 grok2api 在启用托管搜索后随正文下发的 url_citation
 			// 增量；即使模型正文里没有写 [[n]](url) 标记，它们也能证明并定位来源。
-			Annotations []Citation `json:"annotations"`
+			Annotations []struct {
+				Citation
+				Nested *Citation `json:"url_citation"`
+			} `json:"annotations"`
 		} `json:"delta"`
 		// FinishReason 是上游对本次生成为何结束的声明：stop / end_turn 为自然结束，
 		// length 为达到输出 token 上限，content_filter 为内容被过滤。用指针区分
@@ -312,15 +315,22 @@ func parseSSE(ctx context.Context, body io.Reader) (*Completion, error) {
 						}
 					}
 					for _, a := range ch.Delta.Annotations {
-						url := strings.TrimSpace(a.URL)
-						if url == "" {
+						if a.Type != "" && a.Type != "url_citation" {
+							continue
+						}
+						citation := a.Citation
+						if a.Nested != nil {
+							citation = *a.Nested
+						}
+						url := strings.TrimSpace(citation.URL)
+						if url == "" || (citation.Type != "" && citation.Type != "url_citation") {
 							continue
 						}
 						if _, dup := seen[url]; dup {
 							continue
 						}
 						seen[url] = struct{}{}
-						res.Citations = append(res.Citations, Citation{Type: a.Type, URL: url, Title: strings.TrimSpace(a.Title)})
+						res.Citations = append(res.Citations, Citation{Type: "url_citation", URL: url, Title: strings.Join(strings.Fields(citation.Title), " ")})
 					}
 				}
 				if chunk.Usage != nil && chunk.Usage.NumServerSideToolsUsed != nil {
