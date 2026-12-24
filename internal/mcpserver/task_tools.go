@@ -75,6 +75,9 @@ func batchItemsResult(items []search.BatchItem) map[string]any {
 		if it.Err != "" {
 			entry["error"] = it.Err
 		}
+		if it.StructuredError != nil {
+			entry["structured_error"] = it.StructuredError
+		}
 		out[i] = entry
 	}
 	return map[string]any{"count": len(items), "results": out}

@@ -78,6 +78,21 @@ func (e *Error) Error() string {
 	return msg
 }
 
+// Structured 返回供程序判断的错误字段。没有取得的信息不输出，调用方不会把零值当成事实。
+func (e *Error) Structured() map[string]any {
+	m := map[string]any{"code": e.Code, "message": e.Message, "retryable": e.Retryable, "sent": e.Sent}
+	if e.Status != 0 {
+		m["status"] = e.Status
+	}
+	if e.RetryAfter > 0 {
+		m["retry_after_ms"] = e.RetryAfter.Milliseconds()
+	}
+	if e.RequestID != "" {
+		m["request_id"] = e.RequestID
+	}
+	return m
+}
+
 // AsError extracts a *Error from err, unwrapping wrapped errors (errors.As)
 // so classification stays correct even if a caller wraps the error with %w.
 func AsError(err error) (*Error, bool) {

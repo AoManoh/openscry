@@ -26,6 +26,8 @@ type BatchItem struct {
 	Query  string
 	Status string
 	Err    string
+	// StructuredError 是 Err 对应的可判断字段，只在上游调用失败时有值。
+	StructuredError map[string]any
 	// 批量与单项共享结果，避免新增字段在复制时丢失。
 	Result
 }
@@ -91,6 +93,9 @@ func (s *Service) BatchSearch(ctx context.Context, queries []string, opt BatchOp
 			if err != nil {
 				items[idx].Status = "error"
 				items[idx].Err = err.Error()
+				if ge, ok := grok.AsError(err); ok {
+					items[idx].StructuredError = ge.Structured()
+				}
 				return
 			}
 			items[idx].Status = "ok"

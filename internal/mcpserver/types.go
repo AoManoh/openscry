@@ -137,4 +137,6 @@ type ContentItem struct {
 type ToolCallResult struct {
 	Content []ContentItem `json:"content"`
 	IsError bool          `json:"isError,omitempty"`
+	// StructuredContent 只在上游调用失败时出现，内容见 grok.Error.Structured。
+	StructuredContent map[string]any `json:"structuredContent,omitempty"`
 }

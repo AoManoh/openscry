@@ -182,7 +182,7 @@ func (s *Server) mcpPostHandler(reqTimeout time.Duration) http.Handler {
 		resp, herr := s.handler.HandleMessage(ctx, body)
 		if herr != nil {
 			// The handler only returns an error to suppress the response
-			// (request ctx cancelled, e.g. client disconnect). Nothing to send.
+			// (the client disconnected). Nothing to send.
 			return
 		}
 		if resp == nil {

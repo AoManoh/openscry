@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/AoManoh/openscry/internal/grok"
 	"github.com/AoManoh/openscry/internal/version"
 )
 
@@ -120,19 +122,24 @@ func (h *protocolHandler) handleToolCall(ctx context.Context, req *JSONRPCReques
 
 	result, err := tool.handler(ctx, params.Arguments)
 	if err != nil {
-		// Client cancellation / engine timeout: suppress the response so the
-		// engine logs a cancellation rather than writing a stale reply.
-		if ctx.Err() != nil {
+		// Client cancellation: suppress the response so the engine logs a
+		// cancellation rather than writing a stale reply. An elapsed deadline
+		// is not a cancellation: the client is still waiting for an answer.
+		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, ctx.Err()
 		}
-		// Otherwise the failure (including a per-operation timeout on a child
-		// ctx) is surfaced as a visible isError result so the calling model
-		// sees the structured error rather than a silent gap.
+		// Every other failure, including a timeout, is surfaced as a visible
+		// isError result so the calling model sees the error rather than a
+		// silent gap.
 		h.logger.Info("mcp.tool_error", "tool", params.Name, "err", err.Error())
-		return newSuccess(req.ID, ToolCallResult{
+		result := ToolCallResult{
 			IsError: true,
 			Content: []ContentItem{{Type: "text", Text: err.Error()}},
-		}), nil
+		}
+		if ge, ok := grok.AsError(err); ok {
+			result.StructuredContent = ge.Structured()
+		}
+		return newSuccess(req.ID, result), nil
 	}
 	return newSuccess(req.ID, result), nil
 }

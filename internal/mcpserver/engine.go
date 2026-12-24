@@ -395,8 +395,12 @@ func (e *Engine) waitForSlot(j job) {
 		e.metrics.waited.Add(1)
 		e.logger.Debug("mcp.queue_wait_admitted", "id", j.id, "waited_ms", time.Since(j.enqueue).Milliseconds())
 	case <-j.ctx.Done():
-		// notifications/cancelled 已经通过注册表取消了请求上下文（或 RequestTimeout 在等待
-		// 期间到期）。调用方已放弃这次调用，不写回任何结果；finish 会把注册表条目清理干净。
+		if errors.Is(j.ctx.Err(), context.DeadlineExceeded) {
+			e.reject(j, overloadWaitTimeout, time.Since(j.enqueue))
+			return
+		}
+		// notifications/cancelled 已经通过注册表取消了请求上下文。调用方已放弃这次调用，不写回
+		// 任何结果；finish 会把注册表条目清理干净。
 		e.logger.Info("mcp.req_cancelled", "id", j.id, "method", j.method, "reason", j.ctx.Err().Error(), "stage", "queue_wait")
 		e.finish(j)
 	case <-timer.C:
@@ -543,6 +547,10 @@ func (e *Engine) writeResponse(ctx context.Context, id any, resp *JSONRPCRespons
 	if err != nil {
 		e.logger.Error("mcp.encode_failed", "id", id, "err", err.Error())
 		return false
+	}
+	// 截止时间到期的请求，客户端仍在等结果，要照常写回；只有被取消的请求不再回复。
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		ctx = context.WithoutCancel(ctx)
 	}
 	if err := e.conn.Write(ctx, payload); err != nil {
 		e.logger.Error("mcp.write_failed", "id", id, "err", err.Error())

@@ -16,6 +16,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -59,6 +60,7 @@ type Task struct {
 	FinishedAt  time.Time
 	Result      any
 	Err         string
+	ErrFields   map[string]any
 	CancelHint  string
 
 	cancel context.CancelFunc
@@ -77,6 +79,7 @@ type Snapshot struct {
 	FinishedAt  *time.Time     `json:"finished_at,omitempty"`
 	Result      any            `json:"result,omitempty"`
 	Err         string         `json:"error,omitempty"`
+	ErrFields   map[string]any `json:"structured_error,omitempty"`
 	CancelHint  string         `json:"cancel_hint,omitempty"`
 }
 
@@ -89,6 +92,7 @@ func (t *Task) snapshot() Snapshot {
 		SubmittedAt: t.SubmittedAt.UTC(),
 		Result:      t.Result,
 		Err:         t.Err,
+		ErrFields:   t.ErrFields,
 		CancelHint:  t.CancelHint,
 	}
 	// 时间戳统一以 UTC 输出，避免调用方在不同主机时区下比较任务时间时出错
@@ -196,6 +200,11 @@ func (s *Store) run(ctx context.Context, t *Task, runner Runner) {
 	case err != nil:
 		t.State = StateFailed
 		t.Err = err.Error()
+		// 只认方法不认类型，任务存储不依赖具体的上游客户端。
+		var fields interface{ Structured() map[string]any }
+		if errors.As(err, &fields) {
+			t.ErrFields = fields.Structured()
+		}
 	default:
 		t.State = StateCompleted
 		t.Result = result
