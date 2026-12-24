@@ -259,7 +259,7 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	merged := sources.Merge(cited, refSrc)
 	// 让正文里的 [[n]](url) 编号与最终 Sources 列表的序号一致，下游才能按编号回溯来源；
 	// 模型偶尔把同一引用连写两遍（[[3]](u)[[3]](u)），折叠为一个。
-	answer = collapseRepeatedCitations(renumberInlineCitations(answer, cited))
+	answer = sources.NumberCitations(answer, cited)
 	mode := "undeclared"
 	if len(s.tools) > 0 {
 		mode = "native"
@@ -308,52 +308,7 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	return result, nil
 }
 
-var (
-	numericTitle     = regexp.MustCompile(`^\d+$`)
-	inlineCitation   = regexp.MustCompile(`(?i)\[\[(\d+)\]\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)`)
-	repeatedCitation = regexp.MustCompile(`(\[\[\d+\]\]\([^)\s]+\))(?:\s*\[\[\d+\]\]\([^)\s]+\))+`)
-)
-
-// collapseRepeatedCitations 把紧邻连写且指向同一 URL 的重复引用折叠为一个；指向不同 URL 的
-// 连续引用（多来源佐证）保持不变。
-func collapseRepeatedCitations(answer string) string {
-	return repeatedCitation.ReplaceAllStringFunc(answer, func(run string) string {
-		parts := inlineCitation.FindAllStringSubmatch(run, -1)
-		if len(parts) < 2 {
-			return run
-		}
-		var b strings.Builder
-		lastURL := ""
-		for _, p := range parts {
-			if p[2] == lastURL {
-				continue
-			}
-			b.WriteString(p[0])
-			lastURL = p[2]
-		}
-		return b.String()
-	})
-}
-
-// renumberInlineCitations 把正文中 [[n]](url) 的 n 改写为 url 在最终来源列表中的
-// 1 起始序号；列表中找不到的 URL 保持原样。模型自行编号时常不连续或与尾部列表错位，
-// 统一以合并后的列表为准。
-func renumberInlineCitations(answer string, srcs []sources.Source) string {
-	if len(srcs) == 0 {
-		return answer
-	}
-	index := make(map[string]int, len(srcs))
-	for i, s := range srcs {
-		index[sources.URLKey(s.URL)] = i + 1
-	}
-	return inlineCitation.ReplaceAllStringFunc(answer, func(m string) string {
-		sub := inlineCitation.FindStringSubmatch(m)
-		if n, ok := index[sources.URLKey(sub[2])]; ok {
-			return fmt.Sprintf("[[%d]](%s)", n, sub[2])
-		}
-		return m
-	})
-}
+var numericTitle = regexp.MustCompile(`^\d+$`)
 
 // NoSourcesWarning 是答案不含任何可解析引用、且上游未报告任何服务端工具调用
 // 时附加的可见降级提示。

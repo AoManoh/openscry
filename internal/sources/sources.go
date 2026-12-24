@@ -70,13 +70,7 @@ func Split(text string) (string, []Source) {
 	if raw == "" {
 		return "", nil
 	}
-	// 用等长占位内容排除代码中的示例链接，同时保留原始正文的字节位置。
-	masked := codePattern.ReplaceAllStringFunc(raw, func(code string) string {
-		if !strings.Contains(code, "://") {
-			return code
-		}
-		return strings.Repeat("\x00", len(code))
-	})
+	masked := maskCode(raw)
 	for _, strategy := range []func(string) (string, []Source, bool){
 		splitFunctionCall,
 		splitHeading,
@@ -91,6 +85,43 @@ func Split(text string) (string, []Source) {
 		}
 	}
 	return raw, bodyLinks(masked)
+}
+
+// 提取和编号都按原始字节位置操作，不能把代码中的示例当成引用。
+func maskCode(raw string) string {
+	return codePattern.ReplaceAllStringFunc(raw, func(code string) string {
+		if !strings.Contains(code, "://") {
+			return code
+		}
+		return strings.Repeat("\x00", len(code))
+	})
+}
+
+// NumberCitations 仅重写正文里的引用序号，同一网址连续出现时保留第一次的原始链接。
+func NumberCitations(answer string, cited []Source) string {
+	if len(cited) == 0 || !strings.Contains(answer, "[[") {
+		return answer
+	}
+	index := make(map[string]int, len(cited))
+	for i, src := range cited {
+		index[URLKey(src.URL)] = i + 1
+	}
+	var out strings.Builder
+	last, end := 0, 0
+	for _, m := range inlineCitation.FindAllStringSubmatchIndex(maskCode(answer), -1) {
+		n := index[URLKey(answer[m[4]:m[5]])]
+		if n == 0 || (m[0] > 0 && answer[m[0]-1] == '!') {
+			continue
+		}
+		if n != last || strings.Trim(answer[end:m[0]], " \t") != "" {
+			out.WriteString(answer[end:m[2]])
+			out.WriteString(strconv.Itoa(n))
+			out.WriteString(answer[m[3]:m[1]])
+		}
+		last, end = n, m[1]
+	}
+	out.WriteString(answer[end:])
+	return out.String()
 }
 
 // URLKey 只折叠协议和主机名大小写，路径、查询和片段仍用于区分引用。
@@ -334,8 +365,10 @@ func splitTailLinkBlock(text string) (string, []Source, bool) {
 
 func bodyLinks(text string) []Source {
 	var src []Source
-	for _, m := range inlineCitation.FindAllStringSubmatch(text, -1) {
-		src = append(src, Source{URL: m[2]})
+	for _, m := range inlineCitation.FindAllStringSubmatchIndex(text, -1) {
+		if m[0] == 0 || text[m[0]-1] != '!' {
+			src = append(src, Source{URL: text[m[4]:m[5]]})
+		}
 	}
 	return Merge(src, extractMarkdownLinks(text))
 }
