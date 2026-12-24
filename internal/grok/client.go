@@ -64,7 +64,7 @@ func NewClientWithLimit(baseURL, apiKey string, timeout time.Duration, maxConcur
 		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		apiKey:     apiKey,
 		timeout:    timeout,
-		httpClient: &http.Client{},
+		httpClient: &http.Client{Transport: singleSend{http.DefaultTransport}},
 	}
 	if maxConcurrent > 0 {
 		c.sem = make(chan struct{}, maxConcurrent)
@@ -73,6 +73,18 @@ func NewClientWithLimit(baseURL, apiKey string, timeout time.Duration, maxConcur
 		c.batchSem = make(chan struct{}, maxConcurrent-1)
 	}
 	return c
+}
+
+// singleSend 让传输层对每个请求最多写出一次请求体。上游中断 HTTP/2 流或连接时，标准库会用 GetBody
+// 重新取得请求体并自行重发，调用方看不到次数，有的情形没有间隔，一直持续到超时。生成按次计费，因此
+// 去掉 GetBody，由 classifyTransportError 判断能否再发。
+// 改的是交给传输层的副本，307/308 重定向仍由 http.Client 用原请求的 GetBody 处理。
+type singleSend struct{ next http.RoundTripper }
+
+func (t singleSend) RoundTrip(req *http.Request) (*http.Response, error) {
+	once := req.WithContext(req.Context())
+	once.GetBody = nil
+	return t.next.RoundTrip(once)
 }
 
 type batchKey struct{}
@@ -264,6 +276,9 @@ func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, user
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		if notProcessed(err) {
+			sent.Store(false)
+		}
 		return nil, classifyTransportError(ctx, err, sent.Load())
 	}
 	defer resp.Body.Close()
@@ -457,8 +472,17 @@ func classifyAcquireError(ctx context.Context) error {
 	return &Error{Code: CodeOverloaded, Message: "upstream concurrency limit saturated: deadline elapsed before a slot was free"}
 }
 
+// notProcessed 报告 HTTP/2 上游是否保证没有处理请求：流被拒绝（REFUSED_STREAM），或上游关闭连接时
+// 声明没有收到它（GOAWAY），依据是 RFC 9113 第 8.7 节。标准库没有导出这两种错误的类型，只能核对
+// 错误文字；文字变化时请求按已经发出处理，结果是不重发。
+func notProcessed(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "REFUSED_STREAM") || strings.Contains(msg, "graceful shutdown GOAWAY")
+}
+
 // classifyTransportError 归类没有得到完整响应的失败。只有请求确定没有写出（域名解析失败、
-// 连接被拒、TLS 握手失败）时才可以重发；已经写出的请求可能正在生成并计费，重发会重复付费。
+// 连接被拒、TLS 握手失败）或上游保证没有处理（见 notProcessed）时才可以重发；其余已经写出的
+// 请求可能正在生成并计费，重发会重复付费。
 func classifyTransportError(ctx context.Context, err error, sent bool) error {
 	retryable, note := !sent && ctx.Err() == nil, ""
 	if sent {
