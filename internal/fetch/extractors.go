@@ -90,53 +90,63 @@ func (s *Service) firecrawlScrape(ctx context.Context, target string) (string, e
 // basicHTTPFetch GETs the URL and renders it to bounded plain text. This is
 // the always-available last-resort tier; it follows redirects (default
 // http.Client behaviour) and reports the final URL in the output header.
-func (s *Service) basicHTTPFetch(ctx context.Context, target string) (string, error) {
+func (s *Service) basicHTTPFetch(ctx context.Context, target string) (*Result, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "openscry-fetch/0.1")
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("http status %d", resp.StatusCode)
+		return nil, fmt.Errorf("http status %d", resp.StatusCode)
 	}
 	// The basic-HTTP tier renders HTML to text; refuse non-HTML bodies
 	// (JSON, binary, PDF, ...) rather than emitting stripped garbage. An
 	// empty/absent Content-Type is allowed (many sites omit it for HTML).
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		mediaType := strings.ToLower(strings.TrimSpace(strings.SplitN(ct, ";", 2)[0]))
-		if mediaType != "" && mediaType != "text/html" && mediaType != "application/xhtml+xml" && !strings.HasPrefix(mediaType, "text/") {
-			return "", fmt.Errorf("http content-type %q is not HTML/text", mediaType)
-		}
+	mediaType := strings.ToLower(strings.TrimSpace(strings.SplitN(resp.Header.Get("Content-Type"), ";", 2)[0]))
+	if mediaType != "" && mediaType != "application/xhtml+xml" && !strings.HasPrefix(mediaType, "text/") {
+		return nil, fmt.Errorf("http content-type %q is not HTML/text", mediaType)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBasicHTTPBytes))
+	// 多读一个字节，区分恰好达到限制和实际截断。
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBasicHTTPBytes+1))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	page := string(raw)
-	if strings.TrimSpace(page) == "" {
-		return "", nil
+	partial := resp.StatusCode == http.StatusPartialContent || resp.Header.Get("Content-Range") != ""
+	if len(raw) > maxBasicHTTPBytes {
+		raw = raw[:maxBasicHTTPBytes]
+		partial = true
 	}
-	title := extractTitle(page)
-	if title == "" {
-		title = target
+	finalURL := resp.Request.URL.String()
+	text := strings.TrimSpace(string(raw))
+	title := finalURL
+	if mediaType == "" || mediaType == "text/html" || mediaType == "application/xhtml+xml" {
+		if name := extractTitle(text); name != "" {
+			title = name
+		}
+		text = stripHTMLToText(text)
 	}
-	text := stripHTMLToText(page)
 	if text == "" {
-		return "", nil
+		return nil, fmt.Errorf("empty page")
 	}
 	if runes := []rune(text); len(runes) > maxBasicHTTPRunes {
 		text = string(runes[:maxBasicHTTPRunes])
+		partial = true
 	}
-	finalURL := target
-	if resp.Request != nil && resp.Request.URL != nil {
-		finalURL = resp.Request.URL.String()
+	if runes := []rune(title); len(runes) > 256 {
+		title = string(runes[:256])
+		partial = true
 	}
-	return fmt.Sprintf("# %s\n\n来源：%s\n\n%s", title, finalURL, text), nil
+	warning := "low-fidelity HTTP extraction; formatting or dynamic content may be missing"
+	if partial {
+		warning = "incomplete: basic HTTP returned only a preview, not the full page"
+	}
+	return &Result{Tier: "http", FetchedURL: finalURL, Warning: warning,
+		Content: fmt.Sprintf("# %s\n\n来源：%s\n\n%s", title, finalURL, text)}, nil
 }
 
 // HTML-to-text helpers, ported from grok_search/server.py:_strip_html_to_text.

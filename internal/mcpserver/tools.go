@@ -130,7 +130,8 @@ func WebFetchTool(svc *fetch.Service) (Tool, ToolHandler) {
 			"extractors in order (Tavily, Firecrawl, Grok, then a basic HTTP fallback) under a " +
 			"single timeout budget; the first non-empty result wins and the tier used is reported. " +
 			"On total failure the tiers tried are listed. When GROK_FETCH_FALLBACK=strict, the " +
-			"basic-HTTP fallback is disabled and a failed extractor/model fails loud.",
+			"basic-HTTP fallback is disabled. Grok output is model-generated, not verified page text. " +
+			"Check warnings for failed tiers and partial HTTP previews.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
@@ -169,6 +170,9 @@ func WebFetchTool(svc *fetch.Service) (Tool, ToolHandler) {
 		header := fmt.Sprintf("<!-- openscry web_fetch: tier=%s url=%s -->\n", res.Tier, res.URL)
 		if res.FetchedURL != "" && res.FetchedURL != res.URL {
 			header = fmt.Sprintf("<!-- openscry web_fetch: tier=%s url=%s fetched=%s -->\n", res.Tier, res.URL, res.FetchedURL)
+		}
+		if res.Warning != "" {
+			header += "> warning: " + res.Warning + "\n\n"
 		}
 		return &ToolCallResult{
 			Content: []ContentItem{{Type: "text", Text: header + res.Content}},

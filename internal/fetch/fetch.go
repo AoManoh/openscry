@@ -26,7 +26,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -34,6 +33,7 @@ import (
 	"github.com/AoManoh/openscry/internal/grok"
 	"github.com/AoManoh/openscry/internal/prompt"
 	"github.com/AoManoh/openscry/internal/resilience"
+	"github.com/AoManoh/openscry/internal/sources"
 )
 
 // Service runs the web_fetch fallback chain. It is safe for concurrent use.
@@ -92,7 +92,8 @@ type Result struct {
 	Content string
 	Tier    string // which extractor produced the content: tavily|firecrawl|grok|http
 	Model   string // set only when Tier == "grok"
-	// FetchedURL 是实际抓取的地址；与 URL 不同时表示做过改写（如 GitHub blob -> raw）。
+	Warning string
+	// FetchedURL 包含 GitHub 地址改写或 HTTP 重定向后的最终地址。
 	FetchedURL string
 }
 
@@ -129,8 +130,8 @@ func (s *Service) FetchWithTimeout(ctx context.Context, rawURL string, timeout t
 	if target == "" {
 		return nil, fmt.Errorf("fetch: url must not be empty")
 	}
-	if u, err := url.Parse(target); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("fetch: invalid url %q (need an absolute http/https URL)", target)
+	if sources.URLKey(target) == "" {
+		return nil, fmt.Errorf("fetch: invalid url (need an absolute http/https URL without user information)")
 	}
 	// GitHub 的 blob 页面是带行号的渲染骨架，各抓取层拿到的都是页面壳而不是文件内容；
 	// 改写为 raw.githubusercontent.com 直接取文件原文。Result.URL 仍报告调用方给的地址，
@@ -170,19 +171,36 @@ func (s *Service) FetchWithTimeout(ctx context.Context, rawURL string, timeout t
 	}
 
 	var trace []string
+	var failed []string
 	record := func(tier string, err error) {
+		failed = append(failed, tier)
 		if err != nil {
 			trace = append(trace, tier+": "+err.Error())
 		} else {
 			trace = append(trace, tier+": empty")
 		}
 	}
+	success := func(result *Result) (*Result, error) {
+		result.URL = requested
+		if result.FetchedURL == "" {
+			result.FetchedURL = target
+		}
+		// 成功时只报告失败层名称，避免把上游错误详情混入页面。
+		if len(failed) > 0 {
+			msg := fmt.Sprintf("%s failed; using %s", strings.Join(failed, ", "), result.Tier)
+			if result.Warning != "" {
+				msg += "; " + result.Warning
+			}
+			result.Warning = msg
+		}
+		return result, nil
+	}
 
 	// Tier 1: Tavily extract (opt-in via key).
 	if s.tavilyKey != "" {
 		content, err := s.tavilyExtract(extractorCtx, target)
 		if err == nil && strings.TrimSpace(content) != "" {
-			return &Result{URL: requested, FetchedURL: target, Content: content, Tier: "tavily"}, nil
+			return success(&Result{Content: content, Tier: "tavily"})
 		}
 		record("tavily", err)
 		if opCtx.Err() != nil {
@@ -194,7 +212,7 @@ func (s *Service) FetchWithTimeout(ctx context.Context, rawURL string, timeout t
 	if s.firecrawlKey != "" {
 		content, err := s.firecrawlScrape(extractorCtx, target)
 		if err == nil && strings.TrimSpace(content) != "" {
-			return &Result{URL: requested, FetchedURL: target, Content: content, Tier: "firecrawl"}, nil
+			return success(&Result{Content: content, Tier: "firecrawl"})
 		}
 		record("firecrawl", err)
 		if opCtx.Err() != nil {
@@ -228,7 +246,8 @@ func (s *Service) FetchWithTimeout(ctx context.Context, rawURL string, timeout t
 			err = fmt.Errorf("grok tier: model reported partial content")
 		}
 		if err == nil && strings.TrimSpace(content) != "" {
-			return &Result{URL: requested, FetchedURL: target, Content: content, Tier: "grok", Model: s.model}, nil
+			return success(&Result{Content: content, Tier: "grok", Model: s.model,
+				Warning: "unverified: model-generated text, not verified page content; check the original before quoting"})
 		}
 		record("grok", err)
 		if opCtx.Err() != nil {
@@ -240,9 +259,9 @@ func (s *Service) FetchWithTimeout(ctx context.Context, rawURL string, timeout t
 	// Skipped in strict mode: the low-fidelity fallback is disabled so a
 	// failed extractor/model fails loud rather than degrading silently.
 	if !s.strict {
-		content, err := s.basicHTTPFetch(opCtx, target)
-		if err == nil && strings.TrimSpace(content) != "" {
-			return &Result{URL: requested, FetchedURL: target, Content: content, Tier: "http"}, nil
+		result, err := s.basicHTTPFetch(opCtx, target)
+		if err == nil {
+			return success(result)
 		}
 		record("http", err)
 	}

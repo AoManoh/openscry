@@ -418,6 +418,12 @@ usage: openscry fetch [--timeout D] <url>`)
 	// Degradation is visible: report the winning tier on stderr so stdout
 	// stays clean for piping the fetched content.
 	fmt.Fprintf(os.Stderr, "fetched via tier=%s\n", res.Tier)
+	if res.FetchedURL != res.URL {
+		fmt.Fprintf(os.Stderr, "fetched=%s\n", res.FetchedURL)
+	}
+	if res.Warning != "" {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", res.Warning)
+	}
 	fmt.Println(res.Content)
 	return 0
 }

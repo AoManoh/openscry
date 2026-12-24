@@ -30,7 +30,7 @@ MCP 工具面通过 `--tools` 分级：
 - **搜索只返回完整答案。** 上游必须同时发送正常的 `finish_reason`（`stop` 或 `end_turn`）和 `[DONE]`。缺少任一标记、截断、过滤、流内报错或数据帧损坏时，搜索失败，不返回部分正文。与 v0.2.2 不同，调用方应检查 CLI 退出码、MCP `isError`、批量子项 `status=error` 或后台单项任务 `state=failed`。同一批次的其他搜索不受影响。
 - **区分完整回答与检索证据。** `web_search` 和 CLI 报告请求模型、工具次数和耗时。`cited` 表示上游报告了正数次工具调用，且回答或注解中有引用；若仅复述输入网址且没有上游引用注解，仍标为 `unverified`。`cited` 不证明模型读过每个页面，也不证明网页支持每个结论。`extra_sources` 只提供单独列出的补充阅读材料。
 - **批量与后台结果。** `completion_state` 表示流是否完整，`evidence_status` 表示检索证据。`server_tool_calls` 未报告时为 `null`，明确未调用时为 `0`。`search_mode` 为 `native` 表示请求声明了托管工具，`undeclared` 表示没有声明。`cited_sources_count` 和 `supplemental_sources_count` 分别统计引用与补充来源，后者保留 `origin` 提供方。`model` 是请求模型，`duration_ms` 和 `elapsed_s` 表示本次耗时。
-- **抓取与规划。** `web_fetch` 会将 GitHub blob/raw 链接改写为 raw.githubusercontent.com，首行注释以 `fetched=` 标出实际地址。模型返回不完整时，抓取按原有顺序尝试 HTTP，`GROK_FETCH_FALLBACK=strict` 禁止该步骤；`research_plan` 不解析残缺的 JSON。
+- **抓取与规划。** `web_fetch` 在正文前显示警告，CLI 将警告写入标准错误。Grok 生成的内容未经原文核实，引用前请查阅页面。前面的抓取方式失败时会列出名称；`GROK_FETCH_FALLBACK=strict` 禁用最后的 HTTP 提取，但仍允许 Grok 生成内容。HTTP 提取按低保真文本处理，收到部分响应或超出 4 MiB 输入、12,000 字符正文限制时会标注预览。GitHub blob/raw 链接会改写为 raw.githubusercontent.com；地址改写或 HTTP 重定向后，`fetched=` 标出实际地址。`research_plan` 不解析残缺的 JSON。
 - **搜索工具由请求显式声明。** 每次搜索都在请求的 `tools` 数组声明托管搜索工具（默认 `web_search`，可加 `x_search`），不依赖上游"自动搜索"；grok2api v3 的 Console 路由只执行客户端声明的工具。`GROK_SEARCH_TOOLS=none` 可关闭。
 - **单一代码路径。** CLI 与 MCP 适配层共用同一套核心包（`internal/search` / `fetch` / `mapper` / `planner`）。
 - **内建弹性。** 熔断器、共享预算的有界重试、分操作超时档（search 取 `GROK_REQUEST_TIMEOUT`，默认 120s / fetch 30s / map 90s）、尊重上游 Retry-After。
