@@ -147,8 +147,7 @@ func (s *Service) Map(ctx context.Context, req Request) (*Result, error) {
 
 	// Degradation visibility: if instructions were provided but we fell to
 	// the HTTP tier (which cannot filter), the user must know their filter
-	// was not honored. This satisfies AGENTS.md §10.1 and the openscry
-	// "degradation is visible" principle.
+	// was not honored.
 	var warning string
 	if req.Instructions != "" {
 		if tavilyAttempted {

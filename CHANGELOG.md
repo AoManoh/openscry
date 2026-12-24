@@ -9,7 +9,7 @@
 ### 不兼容变化
 
 - **搜索不再返回残缺答案。** v0.2.2 在断流或截断时可能返回部分正文并附警告。现在要求上游同时给出正常结束原因（`stop` 或 `end_turn`）和 `[DONE]`，否则搜索失败。调用方应先检查 CLI 退出码或 MCP `isError`；批量任务逐项检查 `status`，后台单项任务检查 `state`，不要再从失败结果读取正文。
-- **上游收到请求后不再自动重发。** 生成按次计费，v0.2.2 遇到 429、5xx、断线或空答案时最多发送 3 次。现在只在两种情形下重试：请求没有发出，或上游返回 429、503 并带 `Retry-After`。其余失败直接返回错误，由调用方决定是否再问一次。
+- **上游收到请求后不再自动重发。** 生成按次计费，v0.2.2 遇到 429、5xx、断线或空答案时最多发送 3 次。现在只在确定上游没有处理请求时重试：请求没有发出，或上游返回 429、503 并带 `Retry-After`，表示拒绝处理。其余失败直接返回错误，由调用方决定是否再问一次。
 
 ### 新增
 
@@ -127,6 +127,7 @@ go install github.com/AoManoh/openscry/cmd/openscry@v0.2.0
 
 MCP 配置以 `go run` 在线启动的，把 `args` 中的 `github.com/AoManoh/openscry/cmd/openscry@main`（或 `@v0.2.0-sN`）改为 `@v0.2.0` 后重启会话。升级后用 `openscry version` 确认输出 `openscry v0.2.0`。
 
+[0.3.0]: https://github.com/AoManoh/openscry/releases/tag/v0.3.0
 [0.2.2]: https://github.com/AoManoh/openscry/releases/tag/v0.2.2
 [0.2.1]: https://github.com/AoManoh/openscry/releases/tag/v0.2.1
 [0.2.0]: https://github.com/AoManoh/openscry/releases/tag/v0.2.0
