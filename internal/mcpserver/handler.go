@@ -214,7 +214,7 @@ func overloadedMessage(st overloadStatus) string {
 	case overloadWaitTimeout:
 		b.WriteString("no processing slot became free within the queue wait timeout")
 	case overloadCapacityExhausted:
-		b.WriteString("the request queue and the wait list are both full")
+		b.WriteString("the server already holds as many requests as it accepts")
 	case overloadWaitDisabled:
 		b.WriteString("the request queue is full and waiting for a slot is disabled")
 	case overloadShutdown:

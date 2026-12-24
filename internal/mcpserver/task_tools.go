@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AoManoh/openscry/internal/grok"
 	"github.com/AoManoh/openscry/internal/search"
 	"github.com/AoManoh/openscry/internal/tasks"
 )
@@ -90,7 +91,7 @@ func buildSearchRunner(svc *search.Service, kind string, params map[string]any) 
 			return nil, fmt.Errorf("submit_search_task: web_search requires a non-empty 'query'")
 		}
 		return func(ctx context.Context) (any, error) {
-			res, err := svc.Search(ctx, search.Request{
+			res, err := svc.Search(grok.WithBatch(ctx), search.Request{
 				Query:        query,
 				Platform:     asString(params["platform"]),
 				Model:        asString(params["model"]),

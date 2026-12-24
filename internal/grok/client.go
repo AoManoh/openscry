@@ -40,6 +40,9 @@ type Client struct {
 	// while staying context-aware on acquire. Ping deliberately bypasses it
 	// so a saturated upstream still answers liveness/readiness checks.
 	sem chan struct{}
+	// batchSem 让批量和后台请求最多占用 maxConcurrent-1 个名额，始终给单次查询留一个。
+	// 上限为 1 时无法预留，保持为 nil。
+	batchSem chan struct{}
 }
 
 // NewClient constructs a Client with no upstream-concurrency limit. baseURL
@@ -66,7 +69,18 @@ func NewClientWithLimit(baseURL, apiKey string, timeout time.Duration, maxConcur
 	if maxConcurrent > 0 {
 		c.sem = make(chan struct{}, maxConcurrent)
 	}
+	if maxConcurrent > 1 {
+		c.batchSem = make(chan struct{}, maxConcurrent-1)
+	}
 	return c
+}
+
+type batchKey struct{}
+
+// WithBatch 标记 ctx 中的请求来自批量检索或后台任务。它们一次会发出许多请求，不能占用留给
+// 单次查询的上游名额（见 acquire）。
+func WithBatch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, batchKey{}, true)
 }
 
 type chatMessage struct {
@@ -412,10 +426,21 @@ func (c *Client) acquire(ctx context.Context) (release func(), err error) {
 	if c.sem == nil {
 		return func() {}, nil
 	}
+	freeBatch := func() {}
+	if c.batchSem != nil && ctx.Value(batchKey{}) != nil {
+		select {
+		case c.batchSem <- struct{}{}:
+			freeBatch = func() { <-c.batchSem }
+		case <-ctx.Done():
+			return nil, classifyAcquireError(ctx)
+		}
+	}
 	select {
 	case c.sem <- struct{}{}:
-		return func() { <-c.sem }, nil
+		// 先归还总名额再归还批量名额，批量请求占用的总名额任何时刻都不超过上限减一。
+		return func() { <-c.sem; freeBatch() }, nil
 	case <-ctx.Done():
+		freeBatch()
 		return nil, classifyAcquireError(ctx)
 	}
 }

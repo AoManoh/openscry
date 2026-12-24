@@ -45,12 +45,15 @@ const (
 // EngineConfig tunes the dispatch engine. Zero values fall back to the
 // Default* constants.
 type EngineConfig struct {
-	// MaxConcurrentRequests caps tools/call handlers running in parallel.
+	// MaxConcurrentRequests caps tools/call handlers running in parallel. With
+	// two or more, one worker never takes batch calls (see isBatchCall), so a
+	// single search still runs while batches occupy the others.
 	MaxConcurrentRequests int
 	// RequestQueueSize bounds the buffered queue between the recv loop and
 	// the worker pool. When full, the request is handed to a bounded wait
 	// list (see QueueWaitTimeout / MaxQueueWaiters) or rejected with a
 	// visible isError tool result; the recv loop never runs a tool itself.
+	// Batch calls and all other calls have separate queues of this size.
 	RequestQueueSize int
 	// RequestTimeout, if > 0, derives every tools/call ctx with a timeout.
 	// Zero (the default) leaves per-operation timeouts to the search layer's
@@ -115,6 +118,7 @@ type job struct {
 	id      any
 	method  string
 	raw     []byte
+	queue   chan job
 	enqueue time.Time
 }
 
@@ -135,12 +139,13 @@ type Engine struct {
 	cfg     EngineConfig
 	logger  *slog.Logger
 
-	workQueue chan job
-	inflight  sync.WaitGroup
-	started   atomic.Bool
-	metrics   engineMetrics
+	workQueue  chan job
+	batchQueue chan job // 批量检索和等待后台任务的调用，见 isBatchCall
+	inflight   sync.WaitGroup
+	started    atomic.Bool
+	metrics    engineMetrics
 
-	// waiters 追踪等待协程；Run 必须在关闭 workQueue 前等它归零，否则等待协程向已关闭的
+	// waiters 追踪等待协程；Run 必须在关闭队列前等它归零，否则等待协程向已关闭的
 	// 通道发送会 panic。waiting 是当前等待协程数量，只由接收循环递增，供日志、拒绝文案与测试
 	// 观测（准入本身按在飞总数判断，见 recvLoop）。stopWaiting 在关机预算用尽时关闭，让仍在
 	// 等待的请求立即以过载拒绝。
@@ -163,6 +168,7 @@ func NewEngine(conn Conn, handler Handler, cancels *CancellationRegistry, cfg En
 		cfg:         cfg,
 		logger:      logger,
 		workQueue:   make(chan job, cfg.RequestQueueSize),
+		batchQueue:  make(chan job, cfg.RequestQueueSize),
 		stopWaiting: make(chan struct{}),
 	}
 }
@@ -201,8 +207,8 @@ func (e *Engine) WaitedCount() int64 { return e.metrics.waited.Load() }
 // queue slot.
 func (e *Engine) Waiting() int64 { return e.waiting.Load() }
 
-// QueueDepth returns the current work-queue depth.
-func (e *Engine) QueueDepth() int { return len(e.workQueue) }
+// QueueDepth returns the number of queued calls across both queues.
+func (e *Engine) QueueDepth() int { return len(e.workQueue) + len(e.batchQueue) }
 
 // queueWaitLabel 把等待上限渲染成日志里的可读值：不等待时输出 0s，与配置层
 // GROK_QUEUE_WAIT_TIMEOUT=0 的写法对应，负哨兵值不泄漏到运维视角。
@@ -230,9 +236,13 @@ func (e *Engine) Run(ctx context.Context) error {
 	var workersWG sync.WaitGroup
 	workersWG.Add(e.cfg.MaxConcurrentRequests)
 	for i := 0; i < e.cfg.MaxConcurrentRequests; i++ {
+		batch := e.batchQueue
+		if i == 0 && e.cfg.MaxConcurrentRequests > 1 {
+			batch = nil // 这个 worker 不接批量调用
+		}
 		go func() {
 			defer workersWG.Done()
-			e.worker()
+			e.worker(e.workQueue, batch)
 		}()
 	}
 	e.logger.Info("mcp.engine_started",
@@ -249,7 +259,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	// 第一段等等待协程自行退出：此时 workers 仍在消费队列，等待中的请求会陆续拿到空位，
 	// 或按自己的 QueueWaitTimeout 超时拒绝。EOF 前刚到达的一批请求因此不会被关机一刀切
 	// 拒绝，尽量保留“已受理的请求会被处理”的承诺。预算用尽仍在等待的请求通过 stopWaiting
-	// 立即以过载拒绝并写回结果。只有确认没有等待协程还可能发送后才能关闭 workQueue，向已
+	// 立即以过载拒绝并写回结果。只有确认没有等待协程还可能发送后才能关闭队列，向已
 	// 关闭的通道发送会 panic。
 	deadline := time.Now().Add(e.cfg.ShutdownTimeout)
 	waitersDone := make(chan struct{})
@@ -268,6 +278,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	// 第二段：关闭队列让 workers 排空缓冲的任务后退出。连接保持打开，在飞 worker 才能在
 	// 关闭前把响应写完；剩余预算用尽则强制取消。
 	close(e.workQueue)
+	close(e.batchQueue)
 	inflightDone := make(chan struct{})
 	go func() {
 		e.inflight.Wait()
@@ -327,7 +338,10 @@ func (e *Engine) recvLoop(ctx, engineCtx context.Context) error {
 		if e.cancels != nil && id != nil {
 			e.cancels.Register(id, reqCancel)
 		}
-		j := job{ctx: reqCtx, cancel: reqCancel, id: id, method: method, raw: raw, enqueue: time.Now()}
+		j := job{ctx: reqCtx, cancel: reqCancel, id: id, method: method, raw: raw, queue: e.workQueue, enqueue: time.Now()}
+		if isBatchCall(raw) {
+			j.queue = e.batchQueue
+		}
 
 		e.inflight.Add(1)
 		e.metrics.inflight.Add(1)
@@ -346,7 +360,7 @@ func (e *Engine) recvLoop(ctx, engineCtx context.Context) error {
 		// 只做非阻塞入队。接收循环一旦在这里阻塞或同步执行工具，后面的 ping / tools/list
 		// 就要等一个耗时的工具调用结束，客户端会误判连接失效。
 		select {
-		case e.workQueue <- j:
+		case j.queue <- j:
 		default:
 			e.admitWaiting(j)
 		}
@@ -362,7 +376,7 @@ func (e *Engine) admitWaiting(j job) {
 	}
 	e.waiting.Add(1)
 	e.waiters.Add(1)
-	e.logger.Debug("mcp.queue_full_waiting", "id", j.id, "queue_depth", len(e.workQueue), "waiting", e.waiting.Load())
+	e.logger.Debug("mcp.queue_full_waiting", "id", j.id, "queue_depth", e.QueueDepth(), "waiting", e.waiting.Load())
 	go e.waitForSlot(j)
 }
 
@@ -377,7 +391,7 @@ func (e *Engine) waitForSlot(j job) {
 	defer timer.Stop()
 
 	select {
-	case e.workQueue <- j:
+	case j.queue <- j:
 		e.metrics.waited.Add(1)
 		e.logger.Debug("mcp.queue_wait_admitted", "id", j.id, "waited_ms", time.Since(j.enqueue).Milliseconds())
 	case <-j.ctx.Done():
@@ -411,7 +425,7 @@ func (e *Engine) reject(j job, reason overloadReason, waited time.Duration) {
 		"id", j.id,
 		"reason", string(reason),
 		"inflight", st.inflight,
-		"queue_depth", len(e.workQueue),
+		"queue_depth", e.QueueDepth(),
 		"waiting", e.waiting.Load(),
 		"waited_ms", waited.Milliseconds(),
 	)
@@ -450,8 +464,23 @@ func (e *Engine) deriveRequestContext(parent context.Context) (context.Context, 
 	}
 }
 
-func (e *Engine) worker() {
-	for j := range e.workQueue {
+// worker 执行两个队列里的任务，直到它们都关闭并排空。batch 为 nil 时只处理 work。
+func (e *Engine) worker(work, batch <-chan job) {
+	for work != nil || batch != nil {
+		var j job
+		var ok bool
+		select {
+		case j, ok = <-work:
+			if !ok {
+				work = nil
+				continue
+			}
+		case j, ok = <-batch:
+			if !ok {
+				batch = nil
+				continue
+			}
+		}
 		e.runJob(j)
 	}
 }
@@ -520,6 +549,18 @@ func (e *Engine) writeResponse(ctx context.Context, id any, resp *JSONRPCRespons
 		return false
 	}
 	return true
+}
+
+// isBatchCall 判断一个 tools/call 是否可能长时间占用 worker：批量检索一次最多 32 条，等待后台
+// 任务的调用最长 5 分钟。
+func isBatchCall(raw []byte) bool {
+	var req struct {
+		Params struct {
+			Name string `json:"name"`
+		} `json:"params"`
+	}
+	_ = json.Unmarshal(raw, &req)
+	return req.Params.Name == "web_search_batch" || req.Params.Name == "get_search_task_result"
 }
 
 // peekMethodAndID decodes only the envelope's method and id for routing,

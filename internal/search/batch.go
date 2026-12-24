@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AoManoh/openscry/internal/grok"
 )
 
 // maxBatchQueries caps a single batch fan-out, mirroring the GrokSearch
@@ -47,6 +49,7 @@ type BatchOptions struct {
 // an upstream call. The whole batch shares the service's breaker and retry
 // budget, so a widespread upstream failure cannot multiply into a retry storm.
 func (s *Service) BatchSearch(ctx context.Context, queries []string, opt BatchOptions) []BatchItem {
+	ctx = grok.WithBatch(ctx)
 	items := make([]BatchItem, len(queries))
 	concurrency := opt.Concurrency
 	if concurrency <= 0 {
