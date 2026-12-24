@@ -28,12 +28,14 @@ Async task storage semantics: tasks live in process memory only, bounded to 256;
 
 - **Model is user-supplied, never defaulted.** `GROK_MODEL` is required. An unavailable model fails explicitly (exit 1 / MCP `isError=true`), never silently switches.
 - **Search requires a complete answer.** The upstream must send both a normal `finish_reason` (`stop` or `end_turn`) and `[DONE]`. Missing markers, truncation, filtering, stream errors and malformed data frames fail the search without returning partial text. When upgrading from v0.2.2, check the CLI exit code, MCP `isError`, batch item `status=error` or individual task `state=failed`. Other batch items are independent.
-- **Completion and retrieval are distinct.** `web_search` and the CLI report the requested model, hosted tool usage and elapsed time. `cited` requires a positive tool count and citations in the answer or annotations. A response that only repeats input URLs without citation annotations remains `unverified`. `cited` does not prove that the model read every page or that the pages support every claim. `extra_sources` adds a separate list of reading suggestions.
-- **Batch and background results.** `completion_state` describes the stream and `evidence_status` describes retrieval evidence. `server_tool_calls` is `null` when unreported and `0` for a reported zero. `search_mode` is `native` if the request declared hosted tools and `undeclared` otherwise. `cited_sources_count` and `supplemental_sources_count` count citations and suggestions respectively; suggestions retain their provider in `origin`. `model` names the requested model. `duration_ms` and `elapsed_s` report elapsed time.
+- **A generation is never sent twice.** Generations are billed per request. Once the upstream has received a request, a timeout, a dropped connection, a 5xx or an empty answer is returned as an error and not repeated. Only two cases are retried, up to 3 attempts: the request never left (such as a refused connection), or the upstream answered 429 or 503 with `Retry-After`, in which case openscry waits as asked. If that wait exceeds 60 seconds or the time left, the error is returned at once.
+- **Completion and retrieval are distinct.** `web_search` and the CLI report the requested model, hosted tool usage and elapsed time. `cited` requires a positive tool count and citations in the answer or annotations. A response that only repeats input URLs without citation annotations remains `unverified`. For models listed in `GROK_PREFETCH_MODELS`, `cited` means that the answer cites results openscry retrieved for it. `cited` does not prove that the model read every page or that the pages support every claim. `extra_sources` adds a separate list of reading suggestions.
+- **Batch and background results.** `completion_state` describes the stream and `evidence_status` describes retrieval evidence. `server_tool_calls` is `null` when unreported and `0` for a reported zero. `search_mode` is `native` if the request declared hosted tools, `prefetch` if openscry retrieved results first and the model answered from them, and `undeclared` otherwise. `cited_sources_count` and `supplemental_sources_count` count citations and suggestions respectively; suggestions retain their provider in `origin`. `model` names the requested model. `duration_ms` and `elapsed_s` report elapsed time.
+- **Failures carry fields a program can check.** When an upstream call fails, the result also contains `code`, `status`, `retryable` (whether sending it again is safe), `sent` (whether the request left; if so it may have been billed), `retry_after_ms` and `request_id`. Fields without a value are omitted. A single call puts them in `structuredContent`; batch items and background tasks put them in `structured_error`. `request_id` is also sent upstream as `X-Request-ID`, so the matching request record can be found.
 - **Fetch and planning.** `web_fetch` shows warnings before the body; the CLI writes them to stderr. Grok output is model-generated and must be checked against the page before quoting. Warnings name any earlier failed tiers. `GROK_FETCH_FALLBACK=strict` disables basic HTTP, not Grok. Basic HTTP text is low-fidelity; partial responses and results exceeding the 4 MiB input or 12,000-character body limit are marked as previews. `fetched=` shows the final address after a GitHub blob/raw rewrite to raw.githubusercontent.com or an HTTP redirect. `research_plan` rejects incomplete JSON.
 - **Search tools are declared on the request.** Every search declares hosted search tools in the request `tools` array (default `web_search`, optionally `x_search`) instead of relying on upstream "implicit search"; grok2api v3's Console route only runs tools the client declares. `GROK_SEARCH_TOOLS=none` disables it.
 - **One code path.** CLI and MCP adapter share the same core packages.
-- **Resilience built-in.** Circuit breaker, bounded retry with a shared budget, per-operation timeout profiles (search takes `GROK_REQUEST_TIMEOUT`, default 120s / fetch 30s / map 90s), upstream Retry-After honored.
+- **Stops sending while the upstream is failing.** After 5 consecutive timeouts, connection failures, rate limits, 5xx responses or broken streams, searches pause for 30 seconds before probing for recovery. User cancellations, wrong model names and local queueing timeouts do not count. Each operation has its own timeout: search takes `GROK_REQUEST_TIMEOUT` (default 120s), fetch 30s, map 90s.
 
 ## Build
 
@@ -53,9 +55,10 @@ export GROK_MODEL=grok-4.20-fast      # user-supplied, never defaulted
 export GROK_REQUEST_TIMEOUT=120s      # default budget for search-class operations (web_search / web_search_batch / async search / research_plan); fetch 30s and map 90s are fixed profiles; an explicit timeout argument wins
 export GROK_SEARCH_PROVIDER=auto      # auto|chat|responses
 export GROK_SEARCH_TOOLS=web_search   # hosted tools declared on search requests, comma-separated; add x_search; none disables
+export GROK_PREFETCH_MODELS=          # models without web access on your gateway, comma-separated, e.g. build/*,grok-4.7*; retrieve first, then answer; needs a Tavily or Firecrawl key
 export GROK_FETCH_FALLBACK=full       # full|strict
 export GROK_CONCURRENCY=8             # MCP worker pool size (stdio request processing)
-export GROK_QUEUE_SIZE=64             # MCP bounded queue capacity
+export GROK_QUEUE_SIZE=64             # MCP queue capacity; batch calls and other calls have one queue each
 export GROK_QUEUE_WAIT_TIMEOUT=10s    # max wait for a queue slot when the queue is full; 0 rejects at once; max 10m; stdio only
 export GROK_UPSTREAM_CONCURRENCY=32   # global cap on simultaneous grok2api calls (both transports); 0 disables
 export GROK_MCP_TOOLS=core            # core|all, advertised MCP tool surface
@@ -68,7 +71,13 @@ export GROK_DEBUG=false               # true enables Debug-level stderr logging 
 
 See `.env.example` for the complete reference.
 
-About `GROK_QUEUE_WAIT_TIMEOUT`: it only governs the stdio transport's request-processing queue (`GROK_CONCURRENCY` workers plus a bounded queue of `GROK_QUEUE_SIZE`). When the queue is full, a `tools/call` is no longer executed synchronously on the receive loop; it waits up to this long for a slot and, if none frees up, is rejected with an `isError=true` tool result that spells out the overload, the current in-flight count, the queue capacity, how long the call waited, and the advice to retry later or reduce concurrency. `ping`, `tools/list` and the other protocol requests therefore stay responsive under any load. Default `10s`; `0` rejects as soon as the queue is full; values above `10m` are clamped to `10m`; negative or unparsable values fail at startup. At most `GROK_QUEUE_SIZE` calls wait at a time; further calls are rejected immediately. The HTTP transport is unaffected: its admission control already answers `503` with `Retry-After` when full.
+Slots for batch and single calls: when `GROK_CONCURRENCY` and `GROK_UPSTREAM_CONCURRENCY` are greater than 1, each keeps one slot that batch searches and background tasks cannot use, so a single search asked while a batch is running does not wait for the batch to finish.
+
+About `GROK_QUEUE_WAIT_TIMEOUT`: it only applies to the stdio transport. Batch searches (`web_search_batch`) and calls that wait for background tasks (`get_search_task_result`) share one queue and all other calls use another; each holds `GROK_QUEUE_SIZE` calls. When a queue is full, a `tools/call` waits up to this long for a slot and, if none frees up, is rejected with an `isError=true` tool result that states the in-flight count, the queue capacity, how long the call waited, and the advice to retry later or reduce concurrency. `ping`, `tools/list` and the other protocol requests are not queued and stay responsive under any load. Default `10s`; `0` rejects as soon as the queue is full; values above `10m` are clamped to `10m`; negative or unparsable values fail at startup. The server accepts at most `GROK_CONCURRENCY + 2 × GROK_QUEUE_SIZE` calls at a time and rejects any beyond that immediately.
+
+HTTP transport limits: request bodies are limited to 4 MiB (`413` beyond that); reading a request may take up to 15 seconds; a call may run for up to 10 minutes and then returns an error result; when `GROK_CONCURRENCY + GROK_QUEUE_SIZE` requests are in progress, further ones get `503` with `Retry-After`. `/ready` needs no key, and requests within 2 seconds share one upstream probe.
+
+About `GROK_PREFETCH_MODELS`: which models lack web access depends on how your gateway is deployed, so the default is empty. If searches with a model always report `tools: 0 server-side calls`, it has no web access and can be listed here. A trailing `*` matches any suffix; case is ignored. openscry first searches with Tavily and Firecrawl (6 results by default, or `extra_sources` if larger) and has the model answer from those results. If the search returns nothing, the call fails without sending a generation. Links in the answer that are not among the results are left out of the source list, and a warning states how many. `web_fetch` does not ask these models to read pages. Startup fails if this is set without `TAVILY_API_KEY` or `FIRECRAWL_API_KEY`.
 
 About `GROK_SEARCH_TOOLS`: the default `web_search` works on both the Console and Grok Web routes of grok2api v3; `web_search,x_search` additionally searches X (Twitter) content, but the Grok Web route rejects `x_search` (upstream 400, surfaced as-is by openscry), so only add it when `GROK_MODEL` points at a Console model (e.g. `grok-4.3`); `none` restores the legacy request shape (`model/messages/stream` only). The tools apply to `web_search` / `web_search_batch` / async search tasks; the Grok tier of `web_fetch` declares `web_search` only when the list contains it (xAI's web_search tool group includes browse_page / open_page, which is what lets the model actually open the target URL), and `research_plan` stays tool-free by design.
 
@@ -86,19 +95,19 @@ About `GROK_SEARCH_TOOLS`: the default `web_search` works on both the Console an
 ./openscry mcp --tools all              # expose all 10 tools (incl. async task family)
 ./openscry mcp --http 127.0.0.1:8080    # serve over HTTP JSON-RPC (requires GROK_HTTP_API_KEY)
 
-./openscry version   # prints the version from build info: release tag (v0.2.2), local pseudo-version or devel
+./openscry version   # prints the version from build info: release tag (v0.3.0), local pseudo-version or devel
 ```
 
 ## IDE MCP configuration
 
-Add openscry under `mcpServers` in your `mcp_config.json`. **Online mode is recommended** — no local build needed, `go run` pulls the source from GitHub and compiles it automatically. Pin a release tag (such as `@v0.2.2`) rather than `@main`; to upgrade, change the tag and restart the session (see [CHANGELOG.md](CHANGELOG.md)):
+Add openscry under `mcpServers` in your `mcp_config.json`. **Online mode is recommended** — no local build needed, `go run` pulls the source from GitHub and compiles it automatically. Pin a release tag (such as `@v0.3.0`) rather than `@main`; to upgrade, change the tag and restart the session (see [CHANGELOG.md](CHANGELOG.md)):
 
 ```json
 {
   "mcpServers": {
     "openscry-mcp": {
       "command": "go",
-      "args": ["run", "github.com/AoManoh/openscry/cmd/openscry@v0.2.2", "mcp", "--tools", "all"],
+      "args": ["run", "github.com/AoManoh/openscry/cmd/openscry@v0.3.0", "mcp", "--tools", "all"],
       "env": {
         "GROK_API_URL": "https://your-host/v1",
         "GROK_API_KEY": "your-key",

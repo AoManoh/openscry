@@ -143,6 +143,8 @@ environment:
   GROK_MODEL            required, the model to use (user-supplied; never defaulted)
   GROK_REQUEST_TIMEOUT  optional, default 120s (accepts "120" seconds or "2m")
   GROK_SEARCH_PROVIDER  optional, auto|chat|responses (default auto; resolves to chat for grok2api)
+  GROK_PREFETCH_MODELS  optional, models without web access, comma-separated, trailing * allowed (e.g. build/*);
+                        openscry searches first and they answer from the results; needs a Tavily or Firecrawl key
   GROK_FETCH_FALLBACK   optional, full|strict (default full; strict disables web_fetch's basic-HTTP fallback)
   GROK_CONCURRENCY      optional, MCP worker pool size (default 8)
   GROK_QUEUE_SIZE       optional, MCP request queue size (default 64)

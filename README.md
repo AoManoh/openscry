@@ -28,12 +28,14 @@ MCP 工具面通过 `--tools` 分级：
 
 - **模型由用户指定，绝不默认。** `GROK_MODEL` 必填；不可用的模型显式失败（exit 1 / MCP `isError=true`），绝不静默切换到其他模型。
 - **搜索只返回完整答案。** 上游必须同时发送正常的 `finish_reason`（`stop` 或 `end_turn`）和 `[DONE]`。缺少任一标记、截断、过滤、流内报错或数据帧损坏时，搜索失败，不返回部分正文。与 v0.2.2 不同，调用方应检查 CLI 退出码、MCP `isError`、批量子项 `status=error` 或后台单项任务 `state=failed`。同一批次的其他搜索不受影响。
-- **区分完整回答与检索证据。** `web_search` 和 CLI 报告请求模型、工具次数和耗时。`cited` 表示上游报告了正数次工具调用，且回答或注解中有引用；若仅复述输入网址且没有上游引用注解，仍标为 `unverified`。`cited` 不证明模型读过每个页面，也不证明网页支持每个结论。`extra_sources` 只提供单独列出的补充阅读材料。
-- **批量与后台结果。** `completion_state` 表示流是否完整，`evidence_status` 表示检索证据。`server_tool_calls` 未报告时为 `null`，明确未调用时为 `0`。`search_mode` 为 `native` 表示请求声明了托管工具，`undeclared` 表示没有声明。`cited_sources_count` 和 `supplemental_sources_count` 分别统计引用与补充来源，后者保留 `origin` 提供方。`model` 是请求模型，`duration_ms` 和 `elapsed_s` 表示本次耗时。
+- **生成请求不重复发送。** 生成按次计费。上游收到请求后，无论超时、断线、5xx 还是空答案，openscry 都不再发第二次，直接返回错误。只有两种情形会重试，最多发送 3 次：请求没有发出（例如连接被拒）；上游返回 429 或 503 并带 `Retry-After`，按要求等待后重试。等待时间超过 60 秒或超过剩余时间时直接返回错误。
+- **区分完整回答与检索证据。** `web_search` 和 CLI 报告请求模型、工具次数和耗时。`cited` 表示上游报告了正数次工具调用，且回答或注解中有引用；若仅复述输入网址且没有上游引用注解，仍标为 `unverified`。对 `GROK_PREFETCH_MODELS` 中的模型，`cited` 表示回答引用了 openscry 交给它的检索结果。`cited` 不证明模型读过每个页面，也不证明网页支持每个结论。`extra_sources` 只提供单独列出的补充阅读材料。
+- **批量与后台结果。** `completion_state` 表示流是否完整，`evidence_status` 表示检索证据。`server_tool_calls` 未报告时为 `null`，明确未调用时为 `0`。`search_mode` 为 `native` 表示请求声明了托管工具，`undeclared` 表示没有声明，`prefetch` 表示 openscry 先检索、再让模型根据结果作答。`cited_sources_count` 和 `supplemental_sources_count` 分别统计引用与补充来源，后者保留 `origin` 提供方。`model` 是请求模型，`duration_ms` 和 `elapsed_s` 表示本次耗时。
+- **失败原因可供程序判断。** 上游调用失败时，除文字外还给出 `code`、`status`、`retryable`（再发一次是否安全）、`sent`（请求是否已经发出，已发出的可能已计费）、`retry_after_ms` 和 `request_id`，没有取得的信息不输出。单次调用在 `structuredContent`，批量子项和后台任务在 `structured_error`。`request_id` 同时以 `X-Request-ID` 发给上游，可用来查找对应的请求记录。
 - **抓取与规划。** `web_fetch` 在正文前显示警告，CLI 将警告写入标准错误。Grok 生成的内容未经原文核实，引用前请查阅页面。前面的抓取方式失败时会列出名称；`GROK_FETCH_FALLBACK=strict` 禁用最后的 HTTP 提取，但仍允许 Grok 生成内容。HTTP 提取按低保真文本处理，收到部分响应或超出 4 MiB 输入、12,000 字符正文限制时会标注预览。GitHub blob/raw 链接会改写为 raw.githubusercontent.com；地址改写或 HTTP 重定向后，`fetched=` 标出实际地址。`research_plan` 不解析残缺的 JSON。
 - **搜索工具由请求显式声明。** 每次搜索都在请求的 `tools` 数组声明托管搜索工具（默认 `web_search`，可加 `x_search`），不依赖上游"自动搜索"；grok2api v3 的 Console 路由只执行客户端声明的工具。`GROK_SEARCH_TOOLS=none` 可关闭。
 - **单一代码路径。** CLI 与 MCP 适配层共用同一套核心包（`internal/search` / `fetch` / `mapper` / `planner`）。
-- **内建弹性。** 熔断器、共享预算的有界重试、分操作超时档（search 取 `GROK_REQUEST_TIMEOUT`，默认 120s / fetch 30s / map 90s）、尊重上游 Retry-After。
+- **上游故障时停止发送。** 连续 5 次超时、连接失败、限流、5xx 或响应中途断开后，搜索暂停 30 秒再试探恢复；用户取消、模型名错误和本地排队超时不计入。各操作有自己的超时：search 取 `GROK_REQUEST_TIMEOUT`（默认 120s），fetch 30s，map 90s。
 
 ## 构建
 
@@ -53,9 +55,10 @@ export GROK_MODEL=grok-4.20-fast      # 用户指定，绝不默认
 export GROK_REQUEST_TIMEOUT=120s      # 搜索类操作（web_search / web_search_batch / 异步搜索 / research_plan）的默认预算；fetch 30s、map 90s 为固定档位；显式 timeout 参数优先
 export GROK_SEARCH_PROVIDER=auto      # auto|chat|responses
 export GROK_SEARCH_TOOLS=web_search   # 搜索请求声明的托管工具，逗号分隔；可加 x_search；none 关闭
+export GROK_PREFETCH_MODELS=          # 在你的网关上不能联网的模型，逗号分隔，如 build/*,grok-4.7*；先检索再作答，需要 Tavily 或 Firecrawl 密钥
 export GROK_FETCH_FALLBACK=full       # full|strict
 export GROK_CONCURRENCY=8             # MCP worker 池大小（stdio 请求处理）
-export GROK_QUEUE_SIZE=64             # MCP 有界队列容量
+export GROK_QUEUE_SIZE=64             # MCP 队列容量；批量调用和其他调用各有一个队列
 export GROK_QUEUE_WAIT_TIMEOUT=10s    # 队列满时 tools/call 等待空位的上限；0 立即拒绝；上限 10m；仅 stdio
 export GROK_UPSTREAM_CONCURRENCY=32   # 全局并发上游 grok2api 调用上限（两种传输都生效）；0 禁用
 export GROK_MCP_TOOLS=core            # core|all，MCP 暴露的工具面
@@ -68,7 +71,13 @@ export GROK_DEBUG=false               # true 时 openscry mcp 输出 Debug 级 s
 
 完整参考见 `.env.example`。
 
-`GROK_QUEUE_WAIT_TIMEOUT` 说明：只作用于 stdio 传输的请求处理队列（`GROK_CONCURRENCY` 个 worker + `GROK_QUEUE_SIZE` 容量的有界队列）。队列满时，`tools/call` 不再在接收循环上同步执行，而是最多等待该时长争取空位；等不到就以 `isError=true` 的工具结果返回明确的过载错误（含服务过载说明、当前在飞请求数、队列容量、实际等待时长以及稍后重试或降低并发的建议），`ping`、`tools/list` 等协议请求因此在任何负载下都能即时响应。默认 `10s`；`0` 表示队列满即拒绝；超过 `10m` 裁剪为 `10m`；负值或无法解析的值启动即报错。同时等待的调用最多 `GROK_QUEUE_SIZE` 个，再多的调用立即拒绝。HTTP 传输不受此项影响，其准入控制满载时返回 `503` 与 `Retry-After`。
+批量与单次查询的名额：`GROK_CONCURRENCY` 和 `GROK_UPSTREAM_CONCURRENCY` 大于 1 时，各留一个名额不给批量检索和后台任务，批量运行期间提出的单次查询不用等批量结束。
+
+`GROK_QUEUE_WAIT_TIMEOUT` 说明：只作用于 stdio 传输。批量检索（`web_search_batch`）和等待后台任务的调用（`get_search_task_result`）排一个队列，其余调用排另一个，容量各为 `GROK_QUEUE_SIZE`。队列满时，`tools/call` 最多等待该时长争取空位；等不到就以 `isError=true` 的工具结果返回过载错误，写明在飞请求数、队列容量、实际等待时长以及稍后重试或降低并发的建议。`ping`、`tools/list` 等协议请求不排队，在任何负载下都能即时响应。默认 `10s`；`0` 表示队列满即拒绝；超过 `10m` 裁剪为 `10m`；负值或无法解析的值启动即报错。服务同时受理的调用最多为 `GROK_CONCURRENCY + 2 × GROK_QUEUE_SIZE` 个，再多的立即拒绝。
+
+HTTP 传输的限制：请求正文上限 4 MiB，超过返回 `413`；读完一个请求最多 15 秒；单次调用最长 10 分钟，到时返回错误结果；同时处理的请求达到 `GROK_CONCURRENCY + GROK_QUEUE_SIZE` 个时返回 `503` 与 `Retry-After`。`/ready` 不需要密钥，2 秒内的访问共用一次上游探测。
+
+`GROK_PREFETCH_MODELS` 说明：哪些模型不能联网由网关的部署方式决定，默认为空。若用某个模型搜索时总是显示 `tools: 0 server-side calls`，说明它没有联网，可以列在这里。末尾的 `*` 匹配任意后缀，不区分大小写。openscry 先用 Tavily、Firecrawl 检索（默认 6 条，`extra_sources` 更大时按它的值），再让模型根据结果作答；检索不到结果时直接报错，不发出生成请求。回答中不属于检索结果的链接不进入来源列表，并在警告中说明条数。`web_fetch` 不让这些模型代读网页。设置了该项却没有 `TAVILY_API_KEY` 或 `FIRECRAWL_API_KEY` 时，启动报错。
 
 `GROK_SEARCH_TOOLS` 说明：默认 `web_search`，对 grok2api v3 的 Console 与 Grok Web 路由都可用；`web_search,x_search` 额外检索 X（Twitter）内容，但 Grok Web 路由不支持 `x_search`（上游返回 400，openscry 原样透出），只在 `GROK_MODEL` 指向 Console 模型（如 `grok-4.3`）时追加；`none` 恢复只发 `model/messages/stream` 的旧请求形态。工具作用于 `web_search` / `web_search_batch` / 异步搜索任务；`web_fetch` 的 Grok 层只在清单含 `web_search` 时声明 `web_search`（xAI 的 web_search 工具组含 browse_page / open_page，模型借此才能真正打开目标 URL），`research_plan` 按离线设计不带工具。
 
@@ -86,19 +95,19 @@ export GROK_DEBUG=false               # true 时 openscry mcp 输出 Debug 级 s
 ./openscry mcp --tools all              # 暴露全部 10 个工具（含异步任务族）
 ./openscry mcp --http 127.0.0.1:8080    # 走 HTTP JSON-RPC（需 GROK_HTTP_API_KEY）
 
-./openscry version   # 输出 build 信息中的版本：发布 tag（v0.2.2）、本地构建伪版本或 devel
+./openscry version   # 输出 build 信息中的版本：发布 tag（v0.3.0）、本地构建伪版本或 devel
 ```
 
 ## 在 IDE中配置 MCP
 
-在 `mcp_config.json` 的 `mcpServers` 中加入 openscry。**推荐在线方式**——无需本地构建，`go run` 会自动从 GitHub 拉取源码并编译；固定到发布 tag（如 `@v0.2.2`）而不是 `@main`，升级时改 tag 后重启会话即可（版本记录见 [CHANGELOG.md](CHANGELOG.md)）：
+在 `mcp_config.json` 的 `mcpServers` 中加入 openscry。**推荐在线方式**——无需本地构建，`go run` 会自动从 GitHub 拉取源码并编译；固定到发布 tag（如 `@v0.3.0`）而不是 `@main`，升级时改 tag 后重启会话即可（版本记录见 [CHANGELOG.md](CHANGELOG.md)）：
 
 ```json
 {
   "mcpServers": {
     "openscry-mcp": {
       "command": "go",
-      "args": ["run", "github.com/AoManoh/openscry/cmd/openscry@v0.2.2", "mcp", "--tools", "all"],
+      "args": ["run", "github.com/AoManoh/openscry/cmd/openscry@v0.3.0", "mcp", "--tools", "all"],
       "env": {
         "GROK_API_URL": "https://你的-host/v1",
         "GROK_API_KEY": "你的-key",
