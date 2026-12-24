@@ -183,6 +183,7 @@ func (e *Engine) Inflight() int64 { return e.metrics.inflight.Load() }
 // Capacity returns the maximum number of tools/call requests the engine admits
 // at once: MaxConcurrentRequests + RequestQueueSize + MaxQueueWaiters. Beyond
 // it, a tools/call is rejected immediately with an overloaded tool result.
+// Batch calls are admitted up to one less, unless there is only one worker.
 func (e *Engine) Capacity() int64 {
 	return int64(e.cfg.MaxConcurrentRequests + e.cfg.RequestQueueSize + e.cfg.MaxQueueWaiters)
 }
@@ -353,7 +354,12 @@ func (e *Engine) recvLoop(ctx, engineCtx context.Context) error {
 		// 让只数等待协程的判定把本应受理的请求误拒。按在飞总数准入，受理容量恒等于
 		// Capacity，不随 worker 与等待协程的调度时机漂移。inflight 只由接收循环递增，Load 与
 		// 后续放置之间不会有别的协程受理新的请求。
-		if e.metrics.inflight.Load() > e.Capacity() {
+		// 批量调用少受理一个，把位置留给单次查询。
+		limit := e.Capacity()
+		if j.queue == e.batchQueue && e.cfg.MaxConcurrentRequests > 1 {
+			limit--
+		}
+		if e.metrics.inflight.Load() > limit {
 			e.reject(j, overloadCapacityExhausted, 0)
 			continue
 		}
