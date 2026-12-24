@@ -1,16 +1,71 @@
 # Build artifacts
 /openscry
 /bin/
+/dist/
 *.exe
 *.test
 *.out
+*.prof
 coverage.*
 
-# Local environment / secrets
-.env
-.env.local
+# This repository publishes source code and user-facing docs only (README,
+# CHANGELOG). Tests, internal documents and agent configuration stay local.
+*_test.go
+testdata/
+/docs/
+/scripts/
+/AGENTS.md
+/AGENTS.local.md
+/CLAUDE.md
+/.agents/
+/.devin/
+/.claude/
+/.openaceignore
+/.gitattributes
 
-# Editor / OS
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+.envrc
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+*.kdbx
+*.gpg
+*.ppk
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+*credentials*.json
+*credentials*.yml
+*credentials*.yaml
+*secret*.json
+*secret*.yml
+*secret*.yaml
+*.token
+auth.json
+.netrc
+secrets/
+
+# Logs and caches
+*.log
+.cache/
+
+# Editor / OS / tool state
 .DS_Store
+Thumbs.db
+Desktop.ini
 .idea/
 .vscode/
+.cursor/
+.codeium/
+.aider*
+.history/
+*.swp
+*.swo
+*~

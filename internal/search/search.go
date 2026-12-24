@@ -174,7 +174,7 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	}
 	// Provider seam (fail-loud): the responses path is not implemented yet.
 	// It must not silently fall back to chat; the operator gets an explicit
-	// error until annotation-passthrough quality is verified (decision 二c).
+	// error until annotation-passthrough quality is verified.
 	if s.provider == "responses" {
 		return nil, fmt.Errorf("search: GROK_SEARCH_PROVIDER=responses is not implemented yet — use chat (default) or unset it; the responses path needs annotation-passthrough verification first")
 	}
@@ -438,13 +438,12 @@ func isRetryable(err error) bool {
 // cancellation is NOT an upstream-health signal and must not trip the
 // breaker — otherwise a single bad model name could blackhole all traffic.
 //
-// Known limitation (accepted, CR-003): the breaker is process-wide and a
+// Known limitation: the breaker is process-wide and a
 // persistent upstream 5xx counts as a failure regardless of which model
 // produced it. Under the single-model norm this is correct (it sheds load
 // from a broken upstream); only when callers mix models via per-call
 // overrides could a 5xx-ing model trip the shared breaker for healthy
-// models. Keying the breaker per model is deferred; see
-// docs/code-review/2026-05-31-cr-openscry-s1-s3.md (CR-003).
+// models. Keying the breaker per model is not implemented.
 func isBreakerFailure(err error) bool {
 	if errors.Is(err, resilience.ErrCircuitOpen) {
 		return false

@@ -1,7 +1,7 @@
 // Package planner implements offline research plan generation: given a
 // question, it asks the configured grok model to produce a structured
 // research plan (JSON) that downstream tools can execute. The plan structure
-// embeds fetch_before_claim and gap_check strategies per PRD F7.
+// embeds fetch_before_claim and gap_check strategies.
 package planner
 
 // Plan is the structured output of a research plan generation.

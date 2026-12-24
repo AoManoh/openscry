@@ -101,7 +101,7 @@ var searchToolPattern = regexp.MustCompile(`^[a-z0-9_.-]+$`)
 
 // Config holds the resolved runtime configuration.
 type Config struct {
-	APIBaseURL     string        // GROK_API_URL (required) — OpenAI-compatible base, e.g. https://grok.aomanoh.tech/v1
+	APIBaseURL     string        // GROK_API_URL (required) — OpenAI-compatible base, e.g. https://host/v1
 	APIKey         string        // GROK_API_KEY (required)
 	Model          string        // GROK_MODEL (required; user-supplied, never defaulted)
 	RequestTimeout time.Duration // GROK_REQUEST_TIMEOUT (default 120s, clamped [5s,600s])

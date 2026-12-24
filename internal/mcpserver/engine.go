@@ -17,7 +17,7 @@ import (
 const methodToolsCall = "tools/call"
 
 // Engine tunables. Defaults target a balanced footprint for an interactive
-// MCP client; callers can override via EngineConfig (wired from env in S2).
+// MCP client; callers can override via EngineConfig (cmd/openscry wires them from the environment).
 const (
 	DefaultMaxConcurrentRequests = 8
 	DefaultRequestQueueSize      = 64

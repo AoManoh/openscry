@@ -23,8 +23,7 @@ func formatCompletion(state grok.CompletionState, detail string) string {
 }
 
 // WebSearchTool builds the `web_search` tool definition and a handler bound
-// to the given search service. This is the single tool exposed in the stage
-// S1 minimal closed loop.
+// to the given search service.
 func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 	def := Tool{
 		Name: "web_search",
