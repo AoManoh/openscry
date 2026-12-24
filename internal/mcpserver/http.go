@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,6 +25,20 @@ const maxHTTPBodyBytes = 4 << 20 // 4 MiB
 // 兜底（context 自动保留更早的截止时间）。因此这里的 10 分钟不会替代 web_fetch 的 30s
 // 或 GROK_REQUEST_TIMEOUT 等默认预算，stdio 与 HTTP 两种传输下同一工具的超时行为一致。
 const defaultHTTPRequestTimeout = 10 * time.Minute
+
+const (
+	// httpReadTimeout 限制读完一个请求（含正文）的时间，慢速上传不会长期占住连接和处理名额。
+	// 它不影响处理时长：正文读完后，net/http 会清除读取截止时间。
+	httpReadTimeout = 15 * time.Second
+	// httpIdleTimeout 是保持连接的空闲上限。
+	httpIdleTimeout = 2 * time.Minute
+
+	readyCacheTTL     = 2 * time.Second
+	readyProbeTimeout = 5 * time.Second
+)
+
+// httpWriteTimeout 限制写出一个响应的时间。客户端停止读取时，名额最多再占用这么久。
+var httpWriteTimeout = 30 * time.Second
 
 // HTTPOptions configures the HTTP JSON-RPC transport.
 type HTTPOptions struct {
@@ -61,8 +76,10 @@ func (s *Server) ServeHTTP(ctx context.Context, opt HTTPOptions) error {
 		Addr:              opt.Addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
-		// No WriteTimeout: a long batch request must not be cut off mid-flight;
-		// the per-request ctx (reqTimeout) and resilience timeouts bound work.
+		ReadTimeout:       httpReadTimeout,
+		IdleTimeout:       httpIdleTimeout,
+		// No WriteTimeout: it starts before the handler runs, so a long batch
+		// request would be cut off mid-flight. writeJSON bounds each write.
 	}
 
 	errCh := make(chan error, 1)
@@ -98,16 +115,15 @@ func (s *Server) httpMux(opt HTTPOptions) (http.Handler, error) {
 		reqTimeout = defaultHTTPRequestTimeout
 	}
 
+	ready := &readyCache{probe: opt.ReadinessProbe}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	})
 	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
-		if opt.ReadinessProbe != nil {
-			if err := opt.ReadinessProbe(r.Context()); err != nil {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "not_ready", "error": err.Error()})
-				return
-			}
+		if err := ready.check(); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "not_ready", "error": err.Error()})
+			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 	})
@@ -128,6 +144,31 @@ func (s *Server) httpMux(opt HTTPOptions) (http.Handler, error) {
 	}
 	mux.Handle("/mcp", s.requireAuth(opt.APIKey, s.admitInFlight(admit, s.mcpPostHandler(reqTimeout))))
 	return mux, nil
+}
+
+// readyCache 让 /ready 复用最近一次探测的结果。该接口不需要密钥，如果每次访问都探测，外部可以
+// 借它向上游大量发送请求。并发访问只触发一次探测，其余等待同一个结果。
+type readyCache struct {
+	probe   func(ctx context.Context) error // nil 表示始终就绪
+	mu      sync.Mutex
+	checked time.Time
+	err     error
+}
+
+func (c *readyCache) check() error {
+	if c.probe == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Since(c.checked) >= readyCacheTTL {
+		// 不使用请求的上下文：某个访问者断开，不能让其他访问者也得到失败的结果。
+		ctx, cancel := context.WithTimeout(context.Background(), readyProbeTimeout)
+		defer cancel()
+		c.err = c.probe(ctx)
+		c.checked = time.Now()
+	}
+	return c.err
 }
 
 // admitInFlight bounds concurrently-processing /mcp requests with a buffered
@@ -164,7 +205,12 @@ func (s *Server) mcpPostHandler(reqTimeout time.Duration) http.Handler {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed; POST a single JSON-RPC message"})
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxHTTPBodyBytes))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHTTPBodyBytes))
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "request body exceeds the 4 MiB limit"})
+			return
+		}
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "read body: " + err.Error()})
 			return
@@ -190,14 +236,7 @@ func (s *Server) mcpPostHandler(reqTimeout time.Duration) http.Handler {
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
-		out, mErr := json.Marshal(resp)
-		if mErr != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "marshal response: " + mErr.Error()})
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(out)
+		writeJSON(w, http.StatusOK, resp)
 	})
 }
 
@@ -230,7 +269,13 @@ func extractToken(r *http.Request) string {
 
 // writeJSON writes v as a JSON response with the given status.
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		status, body = http.StatusInternalServerError, []byte(`{"error":"marshal response"}`)
+	}
+	// net/http 在每次响应结束后清除写入截止时间，不会影响同一连接的下一个请求。
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(httpWriteTimeout))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(body)
 }
