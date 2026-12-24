@@ -140,9 +140,7 @@ type Result struct {
 	// ExtraSources 记录 extra_sources 参考检索的实际效果（请求数、新增数、与模型引用重复数、
 	// 按提供方分布）；未请求时为 nil。它让调用方能判断"要了 3 条为什么只多了 1 条"。
 	ExtraSources *ExtraSourcesReport
-	// CompletionState 是上游流的完整性判定（complete / truncated / filtered / unconfirmed），
-	// CompletionDetail 是非 complete 时的一句话原因。正文不因不完整而丢弃：已生成的部分
-	// 对调用方仍有价值，但调用方必须把未送达的部分当作未知，而不是当作"答案到此为止"。
+	// 成功的搜索只返回完整正文，异常结束原因通过错误返回。
 	CompletionState  grok.CompletionState
 	CompletionDetail string
 }
@@ -229,6 +227,13 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 在重试循环外拒绝已生成的残缺答案，避免同一搜索再次计费。
+	if completion.State != grok.StateComplete {
+		return nil, &grok.Error{Code: grok.CodeIncomplete, Message: fmt.Sprintf("%s: %s", completion.State, completion.Detail)}
+	}
+	if completion.FinishReason == "" {
+		return nil, &grok.Error{Code: grok.CodeIncomplete, Message: "search ended without a finish_reason"}
+	}
 	// Separate the answer from its citations and normalize heterogeneous
 	// upstream source formats into one consistent list. When no citations are
 	// present, answer == content and Sources is nil (no behavior change).
@@ -267,16 +272,6 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 		result.ExtraSources = report
 	}
 	var warnings []string
-	// 流未确认完整（截断 / 过滤 / 未收到 [DONE]）时只披露、不重试、不丢弃：
-	//  - length 是模型达到输出上限，同样的请求再发一次仍会在同一处截断，重试没有意义；
-	//  - 未收到 [DONE] 的 EOF 多半是上游连接中途关闭，此时正文已经生成并计费，重试会把
-	//    上游成本加倍，而且新一次响应同样可能残缺；
-	//  - 已生成的部分正文对调用方仍有价值，丢弃会把可用信息藏起来。
-	// 因此完整性走 Result 字段 + 告警，而不是走 error（走 error 会被 resilience.Retry 当作
-	// 失败重试）。告警放在最前面，因为它改变对后面所有内容的解读方式。
-	if completion.State != grok.StateComplete {
-		warnings = append(warnings, fmt.Sprintf(IncompleteResponseWarningFmt, completion.State, completion.Detail))
-	}
 	if len(refFailures) > 0 {
 		warnings = append(warnings, formatRefFailures(refFailures))
 	}
@@ -361,11 +356,6 @@ func renumberInlineCitations(answer string, srcs []sources.Source) string {
 		return m
 	})
 }
-
-// IncompleteResponseWarningFmt 用于上游流未确认完整的情形，参数为完整性状态与原因。
-// 文案必须同时说清三件事：响应未确认完整、为什么、调用方该怎么对待缺失部分——
-// 否则 agent 会把截断处当作答案的自然结尾。
-const IncompleteResponseWarningFmt = "upstream response was not confirmed complete (%s: %s); the answer may be missing content, treat anything it does not state as unknown rather than absent"
 
 // NoSourcesWarning 是答案不含任何可解析引用、且上游未报告任何服务端工具调用
 // 时附加的可见降级提示。

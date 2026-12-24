@@ -34,6 +34,8 @@ const (
 	// CodeEmpty indicates a successful transport but empty content — a
 	// failure class that must remain visible, not silently treated as OK.
 	CodeEmpty Code = "empty"
+	// CodeIncomplete 表示流中断、内容截断或上游未确认正常结束。已生成的内容不再重试。
+	CodeIncomplete Code = "incomplete_response"
 	// CodeDecode indicates a request/response (de)serialization failure.
 	CodeDecode Code = "decode"
 	// CodeOverloaded indicates the local upstream-concurrency limiter could

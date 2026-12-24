@@ -183,11 +183,6 @@ usage: openscry search [--model M] [--platform P] [--timeout D] "your query"`)
 	if res.Warning != "" {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", res.Warning)
 	}
-	// 流未确认完整时在 stderr 单独给一行状态，与 MCP 尾注 > completion: 同一口径；
-	// stdout 仍只有正文，管道消费方不受影响。
-	if res.CompletionState != grok.StateComplete {
-		fmt.Fprintf(os.Stderr, "completion: %s (%s)\n", res.CompletionState, res.CompletionDetail)
-	}
 	if res.ServerToolCallsKnown {
 		fmt.Fprintf(os.Stderr, "tools: %d server-side calls; elapsed: %.1fs\n", res.ServerToolCalls, res.Elapsed.Seconds())
 	} else {

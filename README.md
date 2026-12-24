@@ -27,8 +27,9 @@ MCP 工具面通过 `--tools` 分级：
 ## 设计原则
 
 - **模型由用户指定，绝不默认。** `GROK_MODEL` 必填；不可用的模型显式失败（exit 1 / MCP `isError=true`），绝不静默切换到其他模型。
-- **降级可见。** web_fetch 报告结果由哪一级产出；`GROK_FETCH_FALLBACK=strict` 完全禁用低保真的 basic-HTTP 回退；搜索答案解析不出任何来源时附带 warning。无引用判定只看模型自身的来源（正文引用与上游 `url_citation` 注解），`extra_sources` 补充的条目不计入；来源列表只含补充项时再附一句说明这些条目不是答案的证据。上游流未确认完整（截断 / 过滤 / 未收到 `[DONE]`）时，`web_search` 仍返回已生成的正文，但 warning 首句说明响应未确认完整、未提及的内容应视为未知；`web_fetch` 的 Grok 层把未确认完整的响应按该层失败处理（继续降级，strict 下显式失败）；`research_plan` 对未确认完整的响应直接报错，不解析残缺的 JSON。
-- **检索可观测。** `web_search` 结果尾部附 `> model:`、`> tools: N server-side calls`（上游报告的托管工具调用次数，缺失表示上游未提供）与 `> elapsed:`；流未确认完整时在 `> model:` 之后再附 `> completion: <state> (<detail>)`（state 为 `truncated` / `filtered` / `unconfirmed`，`complete` 时不输出）；传了 `extra_sources` 时再附 `> extra_sources: requested N, added M, K duplicated model sources[, failed: …]`；批量/异步结果含 `server_tool_calls`、`elapsed_s`、`extra_sources` 字段，有正文的结果总是带 `completion_state`，非 `complete` 时再带 `completion_detail`；正文内联引用 `[[n]](url)` 的 n 与 Sources 列表序号一致。`web_fetch` 会把 GitHub blob/raw 页面改写为 raw.githubusercontent.com 取文件原文，首行注释以 `fetched=` 标出实际地址。
+- **搜索只返回完整答案。** 上游必须同时发送正常的 `finish_reason`（`stop` 或 `end_turn`）和 `[DONE]`。缺少任一标记、截断、过滤、流内报错或数据帧损坏时，搜索失败，不返回部分正文。与 v0.2.2 不同，调用方应检查 CLI 退出码、MCP `isError`、批量子项 `status=error` 或后台单项任务 `state=failed`。同一批次的其他搜索不受影响。
+- **检索可观测。** `web_search` 返回请求模型、上游报告的托管工具调用次数和耗时。批量和异步结果保留 `completion_state`、`elapsed_s` 和补充检索统计。`extra_sources` 只提供额外阅读材料，不会消除缺少模型引用的警告。
+- **抓取与规划。** `web_fetch` 会将 GitHub blob/raw 链接改写为 raw.githubusercontent.com，首行注释以 `fetched=` 标出实际地址。模型返回不完整时，抓取按原有顺序尝试 HTTP，`GROK_FETCH_FALLBACK=strict` 禁止该步骤；`research_plan` 不解析残缺的 JSON。
 - **搜索工具由请求显式声明。** 每次搜索都在请求的 `tools` 数组声明托管搜索工具（默认 `web_search`，可加 `x_search`），不依赖上游"自动搜索"；grok2api v3 的 Console 路由只执行客户端声明的工具。`GROK_SEARCH_TOOLS=none` 可关闭。
 - **单一代码路径。** CLI 与 MCP 适配层共用同一套核心包（`internal/search` / `fetch` / `mapper` / `planner`）。
 - **内建弹性。** 熔断器、共享预算的有界重试、分操作超时档（search 取 `GROK_REQUEST_TIMEOUT`，默认 120s / fetch 30s / map 90s）、尊重上游 Retry-After。

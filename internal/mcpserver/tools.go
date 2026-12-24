@@ -8,19 +8,10 @@ import (
 	"time"
 
 	"github.com/AoManoh/openscry/internal/fetch"
-	"github.com/AoManoh/openscry/internal/grok"
 	"github.com/AoManoh/openscry/internal/mapper"
 	"github.com/AoManoh/openscry/internal/planner"
 	"github.com/AoManoh/openscry/internal/search"
 )
-
-// formatCompletion 渲染 "<state> (<detail>)"；detail 为空时只输出状态，避免出现空括号。
-func formatCompletion(state grok.CompletionState, detail string) string {
-	if detail == "" {
-		return string(state)
-	}
-	return fmt.Sprintf("%s (%s)", state, detail)
-}
 
 // WebSearchTool builds the `web_search` tool definition and a handler bound
 // to the given search service.
@@ -30,7 +21,7 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 		Description: "Perform a deep web search via grok2api and return the model's answer. " +
 			"Provide a clear, self-contained natural-language query. The model and provider " +
 			"are fixed by configuration; an unavailable model fails explicitly rather than " +
-			"silently switching to a different one.",
+			"silently switching to a different one. An incomplete stream fails without partial text.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
@@ -98,11 +89,6 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 		// 追加模型标识，闭合 fail-loud 可观测性环：agent 可验证实际服务的模型
 		if res.Model != "" {
 			text += "\n\n> model: " + res.Model
-		}
-		// 流未确认完整时单独一行披露状态与原因；complete 时不输出，避免改变正常结果的形态。
-		// 正文里已经以 > warning: 提示过，这里再给出机器可读的一行，便于 agent 按状态分支。
-		if res.CompletionState != grok.StateComplete {
-			text += "\n> completion: " + formatCompletion(res.CompletionState, res.CompletionDetail)
 		}
 		// 服务端工具调用次数与耗时：让 agent 与评测无需旁路手段即可判断检索是否发生、花了多久
 		if res.ServerToolCallsKnown {

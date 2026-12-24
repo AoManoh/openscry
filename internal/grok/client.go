@@ -106,6 +106,7 @@ type streamChunk struct {
 		NumServerSideToolsUsed *int `json:"num_server_side_tools_used"`
 	} `json:"usage"`
 	Error *struct {
+		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
 }
@@ -122,16 +123,13 @@ type Citation struct {
 type CompletionState string
 
 const (
-	// StateComplete：收到 [DONE] 且最后的 finish_reason 为空、stop 或 end_turn；
-	// 或虽未收到 [DONE]，但 finish_reason 已明确给出 stop / end_turn。
+	// StateComplete 表示收到 [DONE] 且没有异常结束原因；搜索还要求显式的正常结束原因。
 	StateComplete CompletionState = "complete"
 	// StateTruncated：finish_reason 为 length，模型达到输出 token 上限，正文尾部缺失。
 	StateTruncated CompletionState = "truncated"
 	// StateFiltered：finish_reason 为 content_filter，部分输出被上游过滤掉。
 	StateFiltered CompletionState = "filtered"
-	// StateUnconfirmed：流在 [DONE] 之前结束且没有任何表明正常结束的 finish_reason
-	// （例如上游中途关闭连接），或出现了未知的非空 finish_reason。这类正文可能完整
-	// 也可能残缺，客户端无法裁定，只能如实标注。
+	// StateUnconfirmed 表示缺少 [DONE] 或出现未知的结束原因。
 	StateUnconfirmed CompletionState = "unconfirmed"
 )
 
@@ -146,9 +144,7 @@ type Completion struct {
 	ServerToolCallsKnown bool
 	// Citations 是按出现顺序收集、按 URL 去重的 url_citation 注解。
 	Citations []Citation
-	// State 是流完整性判定结果；FinishReason 是流中最后一个非空 finish_reason 的原值
-	// （未给出时为空串）；Detail 是面向人的一句话说明，State 为 StateComplete 时为空。
-	// 不完整不是 error：正文对搜索调用方仍有价值，由各调用方按自身承诺决定取舍。
+	// FinishReason 保留首次异常原因，否则记录最后的正常原因。调用方须检查 State。
 	State        CompletionState
 	FinishReason string
 	Detail       string
@@ -173,14 +169,14 @@ func (c *Client) CompleteWithTools(ctx context.Context, model, systemPrompt, use
 	if err != nil {
 		return "", err
 	}
+	if res.State != StateComplete {
+		return "", &Error{Code: CodeIncomplete, Message: res.Detail}
+	}
 	return res.Content, nil
 }
 
 // CompleteDetailed 是 CompleteWithTools 的完整版本：除正文外返回服务端工具
-// 调用计数、url_citation 注解与流完整性判定（见 Completion）。搜索层用它区分
-// "检索已执行但正文未写引用"与"根本没有检索"两种无来源情形，并据 State 披露
-// 截断；Complete / CompleteWithTools 只返回正文，调用它们的代码看不到完整性，
-// 因此凡是对"完整"有承诺的调用方都应改用本方法。
+// 调用计数、url_citation 注解与流完整性判定。搜索、抓取和规划分别按 State 处理异常。
 func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, userContent string, tools []string) (*Completion, error) {
 	if _, ok := ctx.Deadline(); !ok && c.timeout > 0 {
 		var cancel context.CancelFunc
@@ -244,7 +240,7 @@ func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, user
 	}
 	res.Content = strings.TrimSpace(res.Content)
 	if res.Content == "" {
-		return nil, &Error{Code: CodeEmpty, Message: "upstream returned empty content", Retryable: true}
+		return nil, &Error{Code: CodeEmpty, Message: "upstream returned empty content", Retryable: res.State == StateComplete && res.FinishReason != ""}
 	}
 	return res, nil
 }
@@ -274,14 +270,7 @@ func (c *Client) Ping(ctx context.Context) error {
 	return nil
 }
 
-// parseSSE accumulates `data:` delta content from an OpenAI-style SSE
-// stream until [DONE] or EOF. Unparsable keepalive lines are ignored;
-// an explicit error object in the stream is surfaced. 同时收集 url_citation
-// 注解与最终 usage 中的服务端工具调用计数（见 Completion）。
-//
-// 完整性判定：[DONE] 与 finish_reason 一起决定 Completion.State（见 resolveCompletion）。
-// 普通 EOF 不再等同于正常结束——上游中途关闭连接时正文可能已经缺尾，客户端无法
-// 补救，只能把"未确认完整"如实带回给调用方，而不是包装成成功。
+// parseSSE 跳过注释和空心跳。损坏的数据帧可能包含正文，不能跳过后再报告成功。
 func parseSSE(ctx context.Context, body io.Reader) (*Completion, error) {
 	reader := bufio.NewReader(body)
 	var sb strings.Builder
@@ -305,35 +294,38 @@ func parseSSE(ctx context.Context, body io.Reader) (*Completion, error) {
 				}
 			default:
 				var chunk streamChunk
-				if json.Unmarshal([]byte(data), &chunk) == nil {
-					if chunk.Error != nil && chunk.Error.Message != "" {
-						return nil, &Error{Code: CodeUpstreamStatus, Message: "upstream stream error: " + chunk.Error.Message}
-					}
-					for _, ch := range chunk.Choices {
-						sb.WriteString(ch.Delta.Content)
-						// 只记录最后一个非空 finish_reason：xAI 在非末尾块也可能给出
-						// end_turn 或 null，以最终声明为准。
-						if ch.FinishReason != nil {
-							if fr := strings.TrimSpace(*ch.FinishReason); fr != "" {
-								finishReason = fr
-							}
-						}
-						for _, a := range ch.Delta.Annotations {
-							url := strings.TrimSpace(a.URL)
-							if url == "" {
-								continue
-							}
-							if _, dup := seen[url]; dup {
-								continue
-							}
-							seen[url] = struct{}{}
-							res.Citations = append(res.Citations, Citation{Type: a.Type, URL: url, Title: strings.TrimSpace(a.Title)})
+				if json.Unmarshal([]byte(data), &chunk) != nil {
+					return nil, &Error{Code: CodeDecode, Message: "invalid upstream stream frame"}
+				}
+				if chunk.Error != nil {
+					return nil, &Error{Code: CodeUpstreamStatus, Message: strings.TrimSpace("upstream stream error: " + chunk.Error.Code + " " + chunk.Error.Message)}
+				}
+				if chunk.Choices == nil && chunk.Usage == nil {
+					return nil, &Error{Code: CodeDecode, Message: "unknown upstream stream frame"}
+				}
+				for _, ch := range chunk.Choices {
+					sb.WriteString(ch.Delta.Content)
+					// 后续 stop 不能掩盖已发生的截断或过滤。
+					if ch.FinishReason != nil && (finishReason == "" || finishReason == "stop" || finishReason == "end_turn") {
+						if fr := strings.ToLower(strings.TrimSpace(*ch.FinishReason)); fr != "" {
+							finishReason = fr
 						}
 					}
-					if chunk.Usage != nil && chunk.Usage.NumServerSideToolsUsed != nil {
-						res.ServerToolCalls = *chunk.Usage.NumServerSideToolsUsed
-						res.ServerToolCallsKnown = true
+					for _, a := range ch.Delta.Annotations {
+						url := strings.TrimSpace(a.URL)
+						if url == "" {
+							continue
+						}
+						if _, dup := seen[url]; dup {
+							continue
+						}
+						seen[url] = struct{}{}
+						res.Citations = append(res.Citations, Citation{Type: a.Type, URL: url, Title: strings.TrimSpace(a.Title)})
 					}
+				}
+				if chunk.Usage != nil && chunk.Usage.NumServerSideToolsUsed != nil {
+					res.ServerToolCalls = *chunk.Usage.NumServerSideToolsUsed
+					res.ServerToolCallsKnown = true
 				}
 			}
 		}
@@ -341,17 +333,21 @@ func parseSSE(ctx context.Context, body io.Reader) (*Completion, error) {
 			if errors.Is(readErr, io.EOF) {
 				return finish(false), nil
 			}
+			if sb.Len() > 0 && ctx.Err() == nil {
+				return nil, &Error{Code: CodeIncomplete, Message: "stream interrupted before [DONE]"}
+			}
 			return nil, classifyTransportError(ctx, readErr)
 		}
 	}
 }
 
-// resolveCompletion 把"是否收到 [DONE]"与最后的 finish_reason 归并为完整性状态和说明。
-// finish_reason 优先于 [DONE]：length / content_filter 即使随后跟着 [DONE] 也是残缺；
-// stop / end_turn 即使没有 [DONE] 也已由模型确认结束。两者都缺席时才落到 unconfirmed。
+// 即使已收到 stop，后续用量和引用仍可能在传输中丢失。
 func resolveCompletion(gotDone bool, finishReason string) (CompletionState, string) {
 	switch finishReason {
 	case "stop", "end_turn":
+		if !gotDone {
+			return StateUnconfirmed, "stream ended before [DONE] after finish_reason=" + finishReason
+		}
 		return StateComplete, ""
 	case "length":
 		return StateTruncated, "finish_reason=length: the model hit its output token limit, the tail of the answer is missing"
