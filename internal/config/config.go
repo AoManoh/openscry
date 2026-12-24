@@ -147,6 +147,10 @@ type Config struct {
 	// SearchTools 是每次搜索请求在 tools 数组中声明的托管工具类型（按声明顺序、
 	// 已去重）。空切片表示不声明。来源 GROK_SEARCH_TOOLS，见 DefaultSearchTools。
 	SearchTools []string
+
+	// PrefetchModels 列出自己不能联网的模型（GROK_PREFETCH_MODELS）。哪些模型不能联网由网关的
+	// 部署方式决定，所以默认为空，由用户填写。见 NeedsPrefetch。
+	PrefetchModels []string
 }
 
 // Load reads configuration from the environment and validates it.
@@ -252,6 +256,15 @@ func Load() (*Config, error) {
 	}
 	cfg.SearchTools = tools
 
+	if raw := strings.TrimSpace(os.Getenv("GROK_PREFETCH_MODELS")); raw != "" {
+		if cfg.PrefetchModels, err = parsePrefetchModels(raw); err != nil {
+			return nil, fmt.Errorf("invalid GROK_PREFETCH_MODELS: %w", err)
+		}
+		if cfg.TavilyAPIKey == "" && cfg.FirecrawlAPIKey == "" {
+			return nil, errors.New("GROK_PREFETCH_MODELS needs TAVILY_API_KEY or FIRECRAWL_API_KEY: these models answer from results retrieved by Tavily or Firecrawl")
+		}
+	}
+
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -303,6 +316,39 @@ func (c *Config) FetchTools() []string {
 		}
 	}
 	return nil
+}
+
+// parsePrefetchModels 解析逗号分隔的模型名。末尾的 * 匹配任意后缀；写在别处的 * 不会按预期
+// 匹配，直接报错。
+func parsePrefetchModels(raw string) ([]string, error) {
+	var models []string
+	for _, part := range strings.Split(raw, ",") {
+		name := strings.ToLower(strings.TrimSpace(part))
+		if name == "" {
+			continue
+		}
+		if strings.Contains(strings.TrimSuffix(name, "*"), "*") {
+			return nil, fmt.Errorf("%q: * is only allowed at the end", name)
+		}
+		models = append(models, name)
+	}
+	if len(models) == 0 {
+		return nil, fmt.Errorf("no model names found in %q", raw)
+	}
+	return models, nil
+}
+
+// NeedsPrefetch 判断模型是否列在 PrefetchModels 中。对这些模型，搜索会先用 Tavily、Firecrawl
+// 检索，再把结果交给模型作答；抓取网页时也不会让它代读。
+func (c *Config) NeedsPrefetch(model string) bool {
+	model = strings.ToLower(model)
+	for _, name := range c.PrefetchModels {
+		prefix, wildcard := strings.CutSuffix(name, "*")
+		if model == name || (wildcard && strings.HasPrefix(model, prefix)) {
+			return true
+		}
+	}
+	return false
 }
 
 // NormalizeToolset validates and lower-cases a tool-set selector ("core"|

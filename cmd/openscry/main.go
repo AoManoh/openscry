@@ -79,6 +79,22 @@ func newRefProvider(cfg *config.Config) *refsource.Provider {
 	})
 }
 
+// newFetchService 供 fetch 命令和 MCP 共用。模型自己不能联网时不让它代读网页：它只能编造内容。
+func newFetchService(cfg *config.Config, client *grok.Client) *fetch.Service {
+	if cfg.NeedsPrefetch(cfg.Model) {
+		client = nil
+	}
+	return fetch.New(client, fetch.Options{
+		Model:           cfg.Model,
+		Strict:          cfg.FetchFallback == "strict",
+		TavilyAPIKey:    cfg.TavilyAPIKey,
+		TavilyAPIURL:    cfg.TavilyAPIURL,
+		FirecrawlAPIKey: cfg.FirecrawlAPIKey,
+		FirecrawlAPIURL: cfg.FirecrawlAPIURL,
+		Tools:           cfg.FetchTools(),
+	})
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -166,10 +182,11 @@ usage: openscry search [--model M] [--platform P] [--timeout D] "your query"`)
 	client := grok.NewClientWithLimit(cfg.APIBaseURL, cfg.APIKey, cfg.RequestTimeout, cfg.UpstreamConcurrency)
 	provider := config.ResolveSearchProvider(cfg.SearchProvider, cfg.APIBaseURL)
 	svc := search.NewWithOptions(client, cfg.Model, search.Options{
-		Profiles:    searchProfiles(cfg),
-		Provider:    provider,
-		RefProvider: newRefProvider(cfg),
-		Tools:       cfg.SearchTools,
+		Profiles:      searchProfiles(cfg),
+		Provider:      provider,
+		RefProvider:   newRefProvider(cfg),
+		Tools:         cfg.SearchTools,
+		NeedsPrefetch: cfg.NeedsPrefetch,
 	})
 
 	// --timeout 作为显式预算参数交给服务层；不给上下文设截止时间，服务层才能区分
@@ -237,20 +254,13 @@ func runMCP(args []string) int {
 	client := grok.NewClientWithLimit(cfg.APIBaseURL, cfg.APIKey, cfg.RequestTimeout, cfg.UpstreamConcurrency)
 	provider := config.ResolveSearchProvider(cfg.SearchProvider, cfg.APIBaseURL)
 	searchSvc := search.NewWithOptions(client, cfg.Model, search.Options{
-		Profiles:    searchProfiles(cfg),
-		Provider:    provider,
-		RefProvider: newRefProvider(cfg),
-		Tools:       cfg.SearchTools,
+		Profiles:      searchProfiles(cfg),
+		Provider:      provider,
+		RefProvider:   newRefProvider(cfg),
+		Tools:         cfg.SearchTools,
+		NeedsPrefetch: cfg.NeedsPrefetch,
 	})
-	fetchSvc := fetch.New(client, fetch.Options{
-		Model:           cfg.Model,
-		Strict:          cfg.FetchFallback == "strict",
-		TavilyAPIKey:    cfg.TavilyAPIKey,
-		TavilyAPIURL:    cfg.TavilyAPIURL,
-		FirecrawlAPIKey: cfg.FirecrawlAPIKey,
-		FirecrawlAPIURL: cfg.FirecrawlAPIURL,
-		Tools:           cfg.FetchTools(),
-	})
+	fetchSvc := newFetchService(cfg, client)
 
 	srv := mcpserver.NewWithConfig(os.Stdin, os.Stdout, logger, mcpserver.EngineConfig{
 		MaxConcurrentRequests: cfg.Concurrency,
@@ -311,6 +321,7 @@ func runMCP(args []string) int {
 		Firecrawl:           cfg.FirecrawlAPIKey != "",
 		Toolset:             toolset,
 		SearchTools:         cfg.SearchTools,
+		PrefetchModels:      cfg.PrefetchModels,
 	}
 	srv.Register(mcpserver.GetConfigInfoTool(info, client.Ping))
 
@@ -399,15 +410,7 @@ usage: openscry fetch [--timeout D] <url>`)
 	}
 
 	client := grok.NewClientWithLimit(cfg.APIBaseURL, cfg.APIKey, cfg.RequestTimeout, cfg.UpstreamConcurrency)
-	fetchSvc := fetch.New(client, fetch.Options{
-		Model:           cfg.Model,
-		Strict:          cfg.FetchFallback == "strict",
-		TavilyAPIKey:    cfg.TavilyAPIKey,
-		TavilyAPIURL:    cfg.TavilyAPIURL,
-		FirecrawlAPIKey: cfg.FirecrawlAPIKey,
-		FirecrawlAPIURL: cfg.FirecrawlAPIURL,
-		Tools:           cfg.FetchTools(),
-	})
+	fetchSvc := newFetchService(cfg, client)
 
 	// --timeout 作为显式预算参数交给服务层，0 表示使用 OpFetch 档位（30s）。
 	res, err := fetchSvc.FetchWithTimeout(context.Background(), target, *timeout)

@@ -146,21 +146,48 @@ func URLKey(raw string) string {
 	return u.String()
 }
 
-// OnlyInputLinks 判断答案是否仅复述问题中的页面地址。片段标识和根路径斜杠不代表新页面。
+// page 返回网址指向的页面。片段标识和根路径斜杠不代表新页面。
+func page(raw string) string {
+	base, _, _ := strings.Cut(URLKey(raw), "#")
+	addr, params, hasParams := strings.Cut(base, "?")
+	if strings.Count(addr, "/") == 3 {
+		addr = strings.TrimSuffix(addr, "/")
+	}
+	if hasParams {
+		return addr + "?" + params
+	}
+	return addr
+}
+
+// KeepRetrieved 只保留指向 retrieved 中某个页面的引用，补上该页的标题和摘要，并返回去掉了几条。
+// 模型常常漏写或多写末尾的斜杠，这里视为同一页。
+func KeepRetrieved(cited, retrieved []Source) (kept []Source, dropped int) {
+	key := func(raw string) string { return strings.TrimSuffix(page(raw), "/") }
+	pages := make(map[string]Source, len(retrieved))
+	for _, r := range retrieved {
+		pages[key(r.URL)] = r
+	}
+	for _, c := range cited {
+		r, ok := pages[key(c.URL)]
+		if !ok {
+			dropped++
+			continue
+		}
+		if c.Title == "" {
+			c.Title = r.Title
+		}
+		if c.Description == "" {
+			c.Description = r.Description
+		}
+		kept = append(kept, c)
+	}
+	return kept, dropped
+}
+
+// OnlyInputLinks 判断答案是否仅复述问题中的页面地址。
 func OnlyInputLinks(query string, cited []Source) bool {
 	if len(cited) == 0 || !strings.Contains(query, "://") {
 		return false
-	}
-	page := func(raw string) string {
-		base, _, _ := strings.Cut(URLKey(raw), "#")
-		addr, params, hasParams := strings.Cut(base, "?")
-		if strings.Count(addr, "/") == 3 {
-			addr = strings.TrimSuffix(addr, "/")
-		}
-		if hasParams {
-			return addr + "?" + params
-		}
-		return addr
 	}
 	input := make(map[string]bool)
 	for _, raw := range extractUniqueURLs(query) {
