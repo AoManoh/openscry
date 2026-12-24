@@ -290,6 +290,7 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	unknownLinks := 0
 	if prefetch {
 		cited, unknownLinks = sources.KeepRetrieved(cited, refSrc)
+		answer = sources.MarkUnknownCitations(answer, cited)
 	}
 	merged := cited
 	if useRef {
@@ -325,7 +326,7 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 		warnings = append(warnings, fmt.Sprintf(effect, failedProviders(refFailures)))
 	}
 	if unknownLinks > 0 {
-		warnings = append(warnings, fmt.Sprintf("%d link(s) in the answer are not among the retrieved results and are left out of the source list; the model could not have read them", unknownLinks))
+		warnings = append(warnings, fmt.Sprintf("%d link(s) in the answer are not among the retrieved results and are left out of the source list (marked [[?]] when cited inline); the model could not have read them", unknownLinks))
 	}
 	// 补充检索与生成同时进行，模型作答时看不到这批链接。
 	switch {

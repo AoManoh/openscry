@@ -108,7 +108,7 @@ func NumberCitations(answer string, cited []Source) string {
 	}
 	var out strings.Builder
 	last, end := 0, 0
-	for _, m := range inlineCitation.FindAllStringSubmatchIndex(maskCode(answer), -1) {
+	for _, m := range citationSpans(answer) {
 		n := index[URLKey(answer[m[4]:m[5]])]
 		if n == 0 || (m[0] > 0 && answer[m[0]-1] == '!') {
 			continue
@@ -122,6 +122,31 @@ func NumberCitations(answer string, cited []Source) string {
 	}
 	out.WriteString(answer[end:])
 	return out.String()
+}
+
+// MarkUnknownCitations 把正文里不属于 known 的引用编号改成 ?，例如 [[?]](url)。这些链接不在来源
+// 列表中，保留原编号会和列表里的另一个来源重号，让人以为结论有那个来源支持。
+func MarkUnknownCitations(answer string, known []Source) string {
+	listed := make(map[string]bool, len(known))
+	for _, src := range known {
+		listed[URLKey(src.URL)] = true
+	}
+	var out strings.Builder
+	end := 0
+	for _, m := range citationSpans(answer) {
+		if !listed[URLKey(answer[m[4]:m[5]])] {
+			out.WriteString(answer[end:m[2]])
+			out.WriteString("?")
+			end = m[3]
+		}
+	}
+	out.WriteString(answer[end:])
+	return out.String()
+}
+
+// citationSpans 返回正文里每个 [[n]](url) 的位置，忽略代码示例。
+func citationSpans(answer string) [][]int {
+	return inlineCitation.FindAllStringSubmatchIndex(maskCode(answer), -1)
 }
 
 // URLKey 只折叠协议和主机名大小写，路径、查询和片段仍用于区分引用。
@@ -146,13 +171,11 @@ func URLKey(raw string) string {
 	return u.String()
 }
 
-// page 返回网址指向的页面。片段标识和根路径斜杠不代表新页面。
+// page 返回网址指向的页面。片段标识和末尾斜杠不代表新页面，模型引用时常常漏写或多写它们。
 func page(raw string) string {
 	base, _, _ := strings.Cut(URLKey(raw), "#")
 	addr, params, hasParams := strings.Cut(base, "?")
-	if strings.Count(addr, "/") == 3 {
-		addr = strings.TrimSuffix(addr, "/")
-	}
+	addr = strings.TrimSuffix(addr, "/")
 	if hasParams {
 		return addr + "?" + params
 	}
@@ -160,15 +183,13 @@ func page(raw string) string {
 }
 
 // KeepRetrieved 只保留指向 retrieved 中某个页面的引用，补上该页的标题和摘要，并返回去掉了几条。
-// 模型常常漏写或多写末尾的斜杠，这里视为同一页。
 func KeepRetrieved(cited, retrieved []Source) (kept []Source, dropped int) {
-	key := func(raw string) string { return strings.TrimSuffix(page(raw), "/") }
 	pages := make(map[string]Source, len(retrieved))
 	for _, r := range retrieved {
-		pages[key(r.URL)] = r
+		pages[page(r.URL)] = r
 	}
 	for _, c := range cited {
-		r, ok := pages[key(c.URL)]
+		r, ok := pages[page(c.URL)]
 		if !ok {
 			dropped++
 			continue

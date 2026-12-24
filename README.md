@@ -77,7 +77,7 @@ export GROK_DEBUG=false               # true 时 openscry mcp 输出 Debug 级 s
 
 HTTP 传输的限制：请求正文上限 4 MiB，超过返回 `413`；读完一个请求最多 15 秒；单次调用最长 10 分钟，到时返回错误结果；同时处理的请求达到 `GROK_CONCURRENCY + GROK_QUEUE_SIZE` 个时返回 `503` 与 `Retry-After`。`/ready` 不需要密钥，2 秒内的访问共用一次上游探测。
 
-`GROK_PREFETCH_MODELS` 说明：哪些模型不能联网由网关的部署方式决定，默认为空。若用某个模型搜索时总是显示 `tools: 0 server-side calls`，说明它没有联网，可以列在这里。末尾的 `*` 匹配任意后缀，不区分大小写。openscry 先用 Tavily、Firecrawl 检索（默认 6 条，`extra_sources` 更大时按它的值），再让模型根据结果作答；检索不到结果时直接报错，不发出生成请求。回答中不属于检索结果的链接不进入来源列表，并在警告中说明条数。`web_fetch` 不让这些模型代读网页。设置了该项却没有 `TAVILY_API_KEY` 或 `FIRECRAWL_API_KEY` 时，启动报错。
+`GROK_PREFETCH_MODELS` 说明：哪些模型不能联网由网关的部署方式决定，默认为空。若用某个模型搜索时总是显示 `tools: 0 server-side calls`，说明它没有联网，可以列在这里。末尾的 `*` 匹配任意后缀，不区分大小写。openscry 先用 Tavily、Firecrawl 检索（默认 6 条，`extra_sources` 更大时按它的值），再让模型根据结果作答；检索不到结果时直接报错，不发出生成请求。回答中不属于检索结果的链接不进入来源列表，正文里的编号改为 `[[?]]`，并在警告中说明条数。`web_fetch` 不让这些模型代读网页。设置了该项却没有 `TAVILY_API_KEY` 或 `FIRECRAWL_API_KEY` 时，启动报错。
 
 `GROK_SEARCH_TOOLS` 说明：默认 `web_search`，对 grok2api v3 的 Console 与 Grok Web 路由都可用；`web_search,x_search` 额外检索 X（Twitter）内容，但 Grok Web 路由不支持 `x_search`（上游返回 400，openscry 原样透出），只在 `GROK_MODEL` 指向 Console 模型（如 `grok-4.3`）时追加；`none` 恢复只发 `model/messages/stream` 的旧请求形态。工具作用于 `web_search` / `web_search_batch` / 异步搜索任务；`web_fetch` 的 Grok 层只在清单含 `web_search` 时声明 `web_search`（xAI 的 web_search 工具组含 browse_page / open_page，模型借此才能真正打开目标 URL），`research_plan` 按离线设计不带工具。
 
