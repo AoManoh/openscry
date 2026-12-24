@@ -25,12 +25,18 @@ var validTaskKinds = map[string]struct{}{
 // shared by the async runner and the synchronous batch tool.
 func searchResultMap(res *search.Result) map[string]any {
 	m := map[string]any{
-		"content":       res.Content,
-		"sources_count": len(res.Sources),
-		"elapsed_s":     roundSeconds(res.Elapsed),
-		// completion_state 总是输出：调用方读 JSON 时不必靠"字段缺席"推断完整，
-		// 异步任务的 state 仍是 completed，完整性只通过结果字段披露。
-		"completion_state": string(res.CompletionState),
+		"content":                    res.Content,
+		"sources_count":              len(res.Sources),
+		"elapsed_s":                  roundSeconds(res.Elapsed),
+		"duration_ms":                res.Elapsed.Milliseconds(),
+		"model":                      res.Model,
+		"evidence_status":            res.EvidenceStatus,
+		"search_mode":                res.SearchMode,
+		"cited_sources_count":        res.CitedCount,
+		"supplemental_sources_count": len(res.Sources) - res.CitedCount,
+		"server_tool_calls":          nil,
+		"finish_reason":              res.FinishReason,
+		"completion_state":           string(res.CompletionState),
 	}
 	if res.CompletionDetail != "" {
 		m["completion_detail"] = res.CompletionDetail
@@ -59,33 +65,12 @@ func roundSeconds(d time.Duration) float64 {
 func batchItemsResult(items []search.BatchItem) map[string]any {
 	out := make([]map[string]any, len(items))
 	for i, it := range items {
-		entry := map[string]any{
-			"query":  it.Query,
-			"status": it.Status,
+		entry := make(map[string]any)
+		if it.Status == "ok" {
+			entry = searchResultMap(&it.Result)
 		}
-		if it.Content != "" {
-			entry["content"] = it.Content
-			entry["sources_count"] = len(it.Sources)
-			entry["elapsed_s"] = roundSeconds(it.Elapsed)
-			// 与 searchResultMap 同一口径：有正文的子项总是带 completion_state，
-			// completion_detail 仅在非空时出现。error / skipped 子项没有响应可判定。
-			entry["completion_state"] = string(it.CompletionState)
-			if it.CompletionDetail != "" {
-				entry["completion_detail"] = it.CompletionDetail
-			}
-			if it.ServerToolCallsKnown {
-				entry["server_tool_calls"] = it.ServerToolCalls
-			}
-			if it.ExtraSources != nil {
-				entry["extra_sources"] = it.ExtraSources
-			}
-		}
-		if len(it.Sources) > 0 {
-			entry["sources"] = it.Sources
-		}
-		if it.Warning != "" {
-			entry["warning"] = it.Warning
-		}
+		entry["query"] = it.Query
+		entry["status"] = it.Status
 		if it.Err != "" {
 			entry["error"] = it.Err
 		}

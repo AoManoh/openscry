@@ -123,16 +123,20 @@ type Request struct {
 // extracted from the upstream answer (see internal/sources). Sources is nil
 // when the answer carried no recognizable citations.
 type Result struct {
-	Content string
-	Model   string
-	Sources []sources.Source
+	Content        string
+	Model          string
+	Sources        []sources.Source
+	CitedCount     int
+	EvidenceStatus string
+	FinishReason   string
+	SearchMode     string
 	// Warning is non-empty when a non-fatal degradation occurred — e.g. the
 	// Grok answer succeeded but one or more extra_sources tiers failed. The
 	// primary result is still valid; the warning makes the gap visible.
 	Warning string
 	// ServerToolCalls 是上游报告的服务端托管工具调用次数（web_search 等）；
 	// ServerToolCallsKnown 为 false 表示上游未提供该字段（如 Grok Web 路由）。
-	// 暴露它是为了让调用方与评测能直接判断"检索是否真的发生"。
+	// 计数不包含每次调用实际读取了哪个页面的信息。
 	ServerToolCalls      int
 	ServerToolCallsKnown bool
 	// Elapsed 是本次搜索（含重试）的端到端耗时，由服务层计时，调用方无需再括号计时。
@@ -238,7 +242,7 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	// upstream source formats into one consistent list. When no citations are
 	// present, answer == content and Sources is nil (no behavior change).
 	answer, grokSrc := sources.Split(completion.Content)
-	// 流中的 url_citation 注解是上游对来源的权威记录：即使模型正文省略了
+	// 即使模型正文省略了
 	// [[n]](url) 标记（例如用户要求"只回答日期"），也能据此补齐来源列表。
 	// 上游 url_citation 的 title 常常只是引用序号（"1"、"2"），不是页面标题，写进
 	// Title 会被渲染成 [2](url) 这样的畸形条目，因此纯数字 title 一律丢弃。
@@ -250,11 +254,18 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 		}
 		annotated = append(annotated, sources.Source{Title: title, URL: c.URL})
 	}
-	merged := sources.Merge(grokSrc, annotated, refSrc)
+	annotated = sources.Merge(annotated)
+	cited := sources.Merge(grokSrc, annotated)
+	merged := sources.Merge(cited, refSrc)
 	// 让正文里的 [[n]](url) 编号与最终 Sources 列表的序号一致，下游才能按编号回溯来源；
 	// 模型偶尔把同一引用连写两遍（[[3]](u)[[3]](u)），折叠为一个。
-	answer = collapseRepeatedCitations(renumberInlineCitations(answer, merged))
-	result := &Result{Content: answer, Model: model, Sources: merged, Elapsed: time.Since(started),
+	answer = collapseRepeatedCitations(renumberInlineCitations(answer, cited))
+	mode := "undeclared"
+	if len(s.tools) > 0 {
+		mode = "native"
+	}
+	result := &Result{Content: answer, Model: model, SearchMode: mode, Sources: merged, Elapsed: time.Since(started),
+		CitedCount: len(cited), EvidenceStatus: "unverified", FinishReason: completion.FinishReason,
 		ServerToolCalls: completion.ServerToolCalls, ServerToolCallsKnown: completion.ServerToolCallsKnown,
 		CompletionState: completion.State, CompletionDetail: completion.Detail}
 	if useRef {
@@ -275,33 +286,23 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	if len(refFailures) > 0 {
 		warnings = append(warnings, formatRefFailures(refFailures))
 	}
-	// 一次"搜索"却没有任何可解析来源时，把它标为可见降级（参照 GrokSearch-rs
-	// 的口径）：结果仍然返回，但调用方应把时效性结论视为未经核验。usage 里的
-	// 服务端工具计数能区分两种情形：检索根本没发生（工具未声明/未调用/上游不
-	// 支持），或检索发生了但模型正文没有落引用。
-	//
-	// 判定只数模型自身的来源（正文解析出的引用 + 上游 url_citation 注解，Origin 为空），
-	// extra_sources 补充的条目（Origin 非空）不计入：补充来源是与答案并行检索出的阅读
-	// 候选，模型作答时并未看到它们，不能充当该答案的证据。若按合并后的总数判定，同一个
-	// 无引用答案会因为传了 extra_sources 而失去告警，把"答案无据可查"藏在一个看起来
-	// 完整的来源列表后面。
-	modelSources := 0
-	for _, src := range merged {
-		if src.Origin == "" {
-			modelSources++
-		}
+	// 补充检索与生成同时进行，模型作答时看不到这批链接。
+	switch {
+	case !completion.ServerToolCallsKnown && len(cited) == 0:
+		warnings = append(warnings, NoSourcesWarning)
+	case !completion.ServerToolCallsKnown:
+		warnings = append(warnings, "the upstream did not report tool usage; links alone do not confirm a search")
+	case completion.ServerToolCalls == 0:
+		warnings = append(warnings, "the upstream reported 0 server-side tool calls; live retrieval is unverified")
+	case len(cited) == 0:
+		warnings = append(warnings, fmt.Sprintf(UncitedSearchWarningFmt, completion.ServerToolCalls))
+	case len(annotated) == 0 && sources.OnlyInputLinks(userContent, cited):
+		warnings = append(warnings, "the answer only repeats input links without upstream citation annotations; page retrieval is unconfirmed")
+	default:
+		result.EvidenceStatus = "cited"
 	}
-	if modelSources == 0 {
-		switch {
-		case completion.ServerToolCallsKnown && completion.ServerToolCalls > 0:
-			warnings = append(warnings, fmt.Sprintf(UncitedSearchWarningFmt, completion.ServerToolCalls))
-		default:
-			warnings = append(warnings, NoSourcesWarning)
-		}
-		// 来源列表非空却全是补充项时，紧跟一句说明，否则调用方会把列表当成答案的出处。
-		if len(merged) > 0 {
-			warnings = append(warnings, ExtraSourcesNotEvidenceWarning)
-		}
+	if len(cited) == 0 && len(merged) > 0 {
+		warnings = append(warnings, ExtraSourcesNotEvidenceWarning)
 	}
 	result.Warning = strings.Join(warnings, "; ")
 	return result, nil
@@ -356,11 +357,11 @@ func renumberInlineCitations(answer string, srcs []sources.Source) string {
 
 // NoSourcesWarning 是答案不含任何可解析引用、且上游未报告任何服务端工具调用
 // 时附加的可见降级提示。
-const NoSourcesWarning = "answer carries no source citations and no server-side search tool call was reported; the model likely answered from training knowledge, treat time-sensitive claims as unverified"
+const NoSourcesWarning = "the answer cites no sources and the upstream did not report tool usage; live retrieval is unverified"
 
 // UncitedSearchWarningFmt 用于"检索已执行（%d 次服务端工具调用）但正文没有可
 // 解析引用"的情形，提示调用方结论有检索支撑但无法逐条溯源。
-const UncitedSearchWarningFmt = "search ran (%d server-side tool calls) but the answer contains no parsable citations; sources cannot be traced per claim"
+const UncitedSearchWarningFmt = "the upstream reported %d server-side tool calls but the answer contains no parsable citations; sources cannot be traced per claim"
 
 // ExtraSourcesNotEvidenceWarning 在模型自身没有来源、但来源列表里有 extra_sources 补充项时
 // 紧跟无来源告警之后。非空的来源列表会让调用方误以为答案有据可查，必须说明这些条目只是

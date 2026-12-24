@@ -92,7 +92,7 @@ type streamChunk struct {
 		Delta struct {
 			Content string `json:"content"`
 			// Annotations 是 grok2api 在启用托管搜索后随正文下发的 url_citation
-			// 增量；即使模型正文里没有写 [[n]](url) 标记，它们也能证明并定位来源。
+			// 增量；即使模型正文里没有写 [[n]](url) 标记，仍可提取上游列出的链接。
 			Annotations []struct {
 				Citation
 				Nested *Citation `json:"url_citation"`
@@ -103,7 +103,7 @@ type streamChunk struct {
 		// "字段缺失或 null"（非末尾块的常态）与"给出了空串"，只有非空值才参与判定。
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
-	// Usage 只在最后一个数据块出现；num_server_side_tools_used 是 xAI/grok2api
+	// num_server_side_tools_used 是 xAI/grok2api
 	// 的扩展字段，记录本次请求服务端执行了多少次托管工具调用（web_search 等）。
 	Usage *struct {
 		NumServerSideToolsUsed *int `json:"num_server_side_tools_used"`
@@ -334,8 +334,11 @@ func parseSSE(ctx context.Context, body io.Reader) (*Completion, error) {
 					}
 				}
 				if chunk.Usage != nil && chunk.Usage.NumServerSideToolsUsed != nil {
-					res.ServerToolCalls = *chunk.Usage.NumServerSideToolsUsed
-					res.ServerToolCallsKnown = true
+					// 多个用量帧报告累计值，后续占位零值不应覆盖已有计数。
+					if n := *chunk.Usage.NumServerSideToolsUsed; n >= 0 && n >= res.ServerToolCalls {
+						res.ServerToolCalls = n
+						res.ServerToolCallsKnown = true
+					}
 				}
 			}
 		}

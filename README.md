@@ -28,7 +28,8 @@ MCP 工具面通过 `--tools` 分级：
 
 - **模型由用户指定，绝不默认。** `GROK_MODEL` 必填；不可用的模型显式失败（exit 1 / MCP `isError=true`），绝不静默切换到其他模型。
 - **搜索只返回完整答案。** 上游必须同时发送正常的 `finish_reason`（`stop` 或 `end_turn`）和 `[DONE]`。缺少任一标记、截断、过滤、流内报错或数据帧损坏时，搜索失败，不返回部分正文。与 v0.2.2 不同，调用方应检查 CLI 退出码、MCP `isError`、批量子项 `status=error` 或后台单项任务 `state=failed`。同一批次的其他搜索不受影响。
-- **检索可观测。** `web_search` 返回请求模型、上游报告的托管工具调用次数和耗时。批量和异步结果保留 `completion_state`、`elapsed_s` 和补充检索统计。`extra_sources` 只提供额外阅读材料，不会消除缺少模型引用的警告。
+- **区分完整回答与检索证据。** `web_search` 和 CLI 报告请求模型、工具次数和耗时。`cited` 表示上游报告了正数次工具调用，且回答或注解中有引用；若仅复述输入网址且没有上游引用注解，仍标为 `unverified`。`cited` 不证明模型读过每个页面，也不证明网页支持每个结论。`extra_sources` 只提供单独列出的补充阅读材料。
+- **批量与后台结果。** `completion_state` 表示流是否完整，`evidence_status` 表示检索证据。`server_tool_calls` 未报告时为 `null`，明确未调用时为 `0`。`search_mode` 为 `native` 表示请求声明了托管工具，`undeclared` 表示没有声明。`cited_sources_count` 和 `supplemental_sources_count` 分别统计引用与补充来源，后者保留 `origin` 提供方。`model` 是请求模型，`duration_ms` 和 `elapsed_s` 表示本次耗时。
 - **抓取与规划。** `web_fetch` 会将 GitHub blob/raw 链接改写为 raw.githubusercontent.com，首行注释以 `fetched=` 标出实际地址。模型返回不完整时，抓取按原有顺序尝试 HTTP，`GROK_FETCH_FALLBACK=strict` 禁止该步骤；`research_plan` 不解析残缺的 JSON。
 - **搜索工具由请求显式声明。** 每次搜索都在请求的 `tools` 数组声明托管搜索工具（默认 `web_search`，可加 `x_search`），不依赖上游"自动搜索"；grok2api v3 的 Console 路由只执行客户端声明的工具。`GROK_SEARCH_TOOLS=none` 可关闭。
 - **单一代码路径。** CLI 与 MCP 适配层共用同一套核心包（`internal/search` / `fetch` / `mapper` / `planner`）。

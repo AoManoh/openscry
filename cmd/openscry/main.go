@@ -180,13 +180,14 @@ usage: openscry search [--model M] [--platform P] [--timeout D] "your query"`)
 		return 1
 	}
 	fmt.Println(res.Content)
+	fmt.Fprintf(os.Stderr, "evidence: %s; completion: %s; search: %s; model: %s\n", res.EvidenceStatus, res.CompletionState, res.SearchMode, res.Model)
 	if res.Warning != "" {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", res.Warning)
 	}
 	if res.ServerToolCallsKnown {
 		fmt.Fprintf(os.Stderr, "tools: %d server-side calls; elapsed: %.1fs\n", res.ServerToolCalls, res.Elapsed.Seconds())
 	} else {
-		fmt.Fprintf(os.Stderr, "elapsed: %.1fs\n", res.Elapsed.Seconds())
+		fmt.Fprintf(os.Stderr, "tools: unknown; elapsed: %.1fs\n", res.Elapsed.Seconds())
 	}
 	if r := res.ExtraSources; r != nil {
 		fmt.Fprintf(os.Stderr, "extra_sources: requested %d, added %d, %d duplicated model sources", r.Requested, r.Added, r.Duplicates)
@@ -197,8 +198,13 @@ usage: openscry search [--model M] [--platform P] [--timeout D] "your query"`)
 	}
 	// Sources go to stderr so stdout stays clean for piping the answer.
 	if len(res.Sources) > 0 {
-		fmt.Fprintf(os.Stderr, "\n%d sources:\n", len(res.Sources))
+		if res.CitedCount > 0 {
+			fmt.Fprintf(os.Stderr, "\n%d sources:\n", res.CitedCount)
+		}
 		for i, s := range res.Sources {
+			if i == res.CitedCount {
+				fmt.Fprintf(os.Stderr, "\n%d supplemental sources (not model citations):\n", len(res.Sources)-res.CitedCount)
+			}
 			if s.Origin != "" {
 				fmt.Fprintf(os.Stderr, "  [%d] %s — %s (via %s)\n", i+1, s.Title, s.URL, s.Origin)
 			} else if s.Title != "" {

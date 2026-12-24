@@ -115,6 +115,34 @@ func URLKey(raw string) string {
 	return u.String()
 }
 
+// OnlyInputLinks 判断答案是否仅复述问题中的页面地址。片段标识和根路径斜杠不代表新页面。
+func OnlyInputLinks(query string, cited []Source) bool {
+	if len(cited) == 0 || !strings.Contains(query, "://") {
+		return false
+	}
+	page := func(raw string) string {
+		base, _, _ := strings.Cut(URLKey(raw), "#")
+		addr, params, hasParams := strings.Cut(base, "?")
+		if strings.Count(addr, "/") == 3 {
+			addr = strings.TrimSuffix(addr, "/")
+		}
+		if hasParams {
+			return addr + "?" + params
+		}
+		return addr
+	}
+	input := make(map[string]bool)
+	for _, raw := range extractUniqueURLs(query) {
+		input[page(raw)] = true
+	}
+	for _, s := range cited {
+		if !input[page(s.URL)] {
+			return false
+		}
+	}
+	return true
+}
+
 // Merge concatenates multiple source lists, deduplicating by URL while
 // preserving first-seen order. 重复 URL 的后到项若带有 Title / Description 而先到项
 // 缺失，则回填到先到项：内联引用只有 URL，标题往往来自后面的注解或尾部列表。

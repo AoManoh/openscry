@@ -21,7 +21,8 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 		Description: "Perform a deep web search via grok2api and return the model's answer. " +
 			"Provide a clear, self-contained natural-language query. The model and provider " +
 			"are fixed by configuration; an unavailable model fails explicitly rather than " +
-			"silently switching to a different one. An incomplete stream fails without partial text.",
+			"silently switching to a different one. An incomplete stream fails without partial text. " +
+			"Check evidence and warnings: cited does not confirm page contents or support for each claim.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
@@ -39,7 +40,7 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 				},
 				"extra_sources": {
 					Type:        "integer",
-					Description: "Number of additional reference sources to fetch from Tavily/Firecrawl search, merged into the answer's citations. 0 (default) disables it; a no-op when no Tavily/Firecrawl key is configured.",
+					Description: "Additional reading suggestions from Tavily/Firecrawl, not model citations. 0 (default) disables it; a no-op when no Tavily/Firecrawl key is configured.",
 				},
 			},
 			Required:             []string{"query"},
@@ -71,8 +72,14 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 		if len(res.Sources) > 0 {
 			var b strings.Builder
 			b.WriteString(text)
-			b.WriteString(fmt.Sprintf("\n\n---\n**Sources (%d):**\n", len(res.Sources)))
+			b.WriteString("\n\n---\n")
+			if res.CitedCount > 0 {
+				fmt.Fprintf(&b, "**Sources (%d):**\n", res.CitedCount)
+			}
 			for i, s := range res.Sources {
+				if i == res.CitedCount {
+					fmt.Fprintf(&b, "**Supplemental sources (%d), not model citations:**\n", len(res.Sources)-res.CitedCount)
+				}
 				if s.Title != "" {
 					b.WriteString(fmt.Sprintf("%d. [%s](%s)", i+1, s.Title, s.URL))
 				} else {
@@ -86,13 +93,15 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 			}
 			text = b.String()
 		}
-		// 追加模型标识，闭合 fail-loud 可观测性环：agent 可验证实际服务的模型
+		text += fmt.Sprintf("\n\n> evidence: %s; completion: %s; search: %s", res.EvidenceStatus, res.CompletionState, res.SearchMode)
 		if res.Model != "" {
-			text += "\n\n> model: " + res.Model
+			text += "\n> model: " + res.Model
 		}
 		// 服务端工具调用次数与耗时：让 agent 与评测无需旁路手段即可判断检索是否发生、花了多久
 		if res.ServerToolCallsKnown {
 			text += fmt.Sprintf("\n> tools: %d server-side calls", res.ServerToolCalls)
+		} else {
+			text += "\n> tools: unknown"
 		}
 		text += fmt.Sprintf("\n> elapsed: %.1fs", res.Elapsed.Seconds())
 		// extra_sources 结算：要了几条、实际新增几条、几条与模型引用重复、哪家失败
