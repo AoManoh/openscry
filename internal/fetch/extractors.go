@@ -138,8 +138,7 @@ func (s *Service) basicHTTPFetch(ctx context.Context, target string) (*Result, e
 		partial = true
 	}
 	if runes := []rune(title); len(runes) > 256 {
-		title = string(runes[:256])
-		partial = true
+		title = string(runes[:256]) + "…"
 	}
 	warning := "low-fidelity HTTP extraction; formatting or dynamic content may be missing"
 	if partial {
