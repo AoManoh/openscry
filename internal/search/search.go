@@ -254,8 +254,8 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 		gerr := s.breaker.Guard(func() error {
 			var e error
 			out, e = s.client.CompleteDetailed(c, model, prompt.SearchPrompt, userContent, tools)
-			// 流没有正常结束属于上游故障，要让熔断器看到；长度截断和内容过滤不是。
-			if e == nil && out.State == grok.StateUnconfirmed {
+			// 没有正常结束的响应属于上游故障，要让熔断器看到；长度截断和内容过滤是正常应答。
+			if e == nil && out.State != grok.StateTruncated && out.State != grok.StateFiltered {
 				e = incompleteAnswer(out)
 			}
 			return e
