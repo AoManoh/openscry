@@ -37,6 +37,8 @@ go install github.com/AoManoh/openscry/cmd/openscry@v0.4.0
 
 MCP 配置把版本号改为 `@v0.4.0` 后重启会话；`openscry version` 应输出 `openscry v0.4.0`。
 
+客户端的工具时限要大于 `GROK_REQUEST_TIMEOUT`（默认 120 秒）：需要多次搜索的问题可能超过 60 秒，而 Codex 默认只等 60 秒，需在 `config.toml` 中设 `tool_timeout_sec = 150`。
+
 ## [0.3.1] - 2026-12-25
 
 修复 Firecrawl 接口失效、错误页被当成网页内容，以及 HTTP/2 上游重置请求时可能反复发送生成的问题。不改接口，也不新增配置，可以直接升级。
