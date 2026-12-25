@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -45,12 +46,19 @@ func (s *Service) tavilyExtract(ctx context.Context, target string) (string, err
 		Results []struct {
 			RawContent string `json:"raw_content"`
 		} `json:"results"`
+		FailedResults []struct {
+			Error string `json:"error"`
+		} `json:"failed_results"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return "", err
 	}
 	if len(out.Results) > 0 {
 		return out.Results[0].RawContent, nil
+	}
+	// 单页抓取失败时 Tavily 仍返回 200，原因写在 failed_results 里。
+	if len(out.FailedResults) > 0 && out.FailedResults[0].Error != "" {
+		return "", errors.New(out.FailedResults[0].Error)
 	}
 	return "", nil
 }
