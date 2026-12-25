@@ -44,8 +44,9 @@ var (
 	headingPattern  = regexp.MustCompile(`(?im)^(?:#{1,6}\s*)?(?:\*\*|__)?\s*(?:sources?|references?|citations?|信源|参考资料|参考|引用|来源列表|来源)\s*[:：]?\s*(?:\*\*|__)?(?:\s*[（(][^)\n]*[)）])?\s*[:：]?\s*$`)
 	functionPattern = regexp.MustCompile(`(?im)(^|\n)\s*(sources|source|citations|citation|references|reference|citation_card|source_cards|source_card)\s*\(`)
 	inlineCitation  = regexp.MustCompile(`(?i)\[\[(\d+)\]\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)`)
-	listPrefix      = regexp.MustCompile(`^\s*(?:[-*]|\d+\.)\s*`)
-	trailingPunct   = ".,;:!?"
+	// [web:0]、[post:3] 是上游给检索结果的编号，模型有时会把它写进来源列表。
+	listPrefix    = regexp.MustCompile(`^\s*(?:[-*]|\d+\.|\[[a-z]+:\d+\])\s*`)
+	trailingPunct = ".,;:!?"
 
 	// 以下几项只服务于 isLinkOnlyLine 的整行判定，与上面的提取用正则分开维护：提取阶段
 	// 要尽量多捞 URL，判定阶段却必须整行精确，二者宽松程度不同，不能共用一个模式。
