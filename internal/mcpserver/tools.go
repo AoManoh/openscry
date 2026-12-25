@@ -25,7 +25,8 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 			"Check evidence and warnings: cited does not confirm page contents or support for each claim. " +
 			"X (Twitter) posts in the answer are checked and listed with their exact time, links and direct " +
 			"photo and video URLs; entries marked PROBLEM are removed, out of range, or by another author than the link says. " +
-			"To read a known page, or one X account's latest posts, use web_fetch: it is faster.",
+			"To read a known page, or one X account's latest posts, use web_fetch: it is faster. " +
+			"For posts on X about a topic, use x_search if it is available: it returns the posts themselves and finds more of them.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
@@ -132,6 +133,106 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 		return &ToolCallResult{
 			Content: []ContentItem{{Type: "text", Text: text}},
 		}, nil
+	}
+
+	return def, handler
+}
+
+// XSearchTool builds the `x_search` tool: several X searches at once, returning
+// the posts themselves. The caller writes the queries, because what is found
+// depends almost entirely on them.
+func XSearchTool(svc *search.Service) (Tool, ToolHandler) {
+	def := Tool{
+		Name: "x_search",
+		Description: "Search X (Twitter) and return the posts themselves, with author, UTC time and likes read from X. " +
+			"Use it for what is new in a field, reactions to an event, posts that contain given words or numbers, and posts with photos or videos. " +
+			"For one account's latest posts use web_fetch with https://x.com/<handle>, which is free. " +
+			"A query returns at most 10 posts, so send about 5 different queries in one call: they run in parallel, about 10 seconds in all, " +
+			"and one such call is usually enough. News about a field seldom contains the name of the field. For football, good queries are: " +
+			"transfer OR signs OR sacked OR \"ruled out\" (what happens in it); xG OR VAR OR \"release clause\" (its terms); " +
+			"from:FabrizioRomano OR from:David_Ornstein OR from:OptaJoe (accounts that report on it); " +
+			"\"Real Madrid\" OR Arsenal OR Haaland (names); and the first two again in the user's language. " +
+			"Words that every field uses need a second group: (launch OR update OR ban) (VR OR headset). " +
+			"The result says how many posts each query kept; search again only for something specific that is missing, or with a higher min_likes " +
+			"when queries reached their limit. " +
+			"It shows what the queries matched, not everything on X. Every returned post is billed upstream, about $0.005 each, so 5 queries cost up to $0.25.",
+		InputSchema: InputSchema{
+			Type: "object",
+			Properties: map[string]Property{
+				"queries": {
+					Type: "array",
+					Description: fmt.Sprintf("1 to %d X search queries. A space means AND; OR, \"exact phrase\", (groups), -word, from:handle, lang:ja, "+
+						"filter:media, filter:videos and filter:links work; the direct photo and video URLs are listed when a query asks for media. "+
+						"Use at most about 7 terms joined by OR, and put names of several words in quotes. "+
+						"Leave dates out and use recency.", search.MaxXQueries),
+					Items: &Property{Type: "string"},
+				},
+				"recency": {
+					Type:        "string",
+					Description: "Only posts published in this period, exact to the second, in hours or days: \"24h\", \"7d\". Empty means no limit.",
+				},
+				"min_likes": {
+					Type: "integer",
+					Description: "Leave out posts with fewer likes. X does not return the most liked posts first by itself, so fit this to the audience of the field: " +
+						"about 1000 for film, sports or crypto, 200 for a professional field, 30 for a small one. min_faves:N inside a query sets it for " +
+						"that query only, for example min_faves:30 in one that is not in English. Default 0.",
+				},
+				"sort": {
+					Type:        "string",
+					Description: "\"top\" (default): the posts X ranks highest, listed by likes. \"latest\": the newest posts, newest first.",
+				},
+				"include_replies": {
+					Type:        "boolean",
+					Description: "Also return replies. Default false.",
+				},
+				"limit": {
+					Type:        "integer",
+					Description: fmt.Sprintf("Posts per query, 1 to %d (default %d).", search.MaxXPerQuery, search.MaxXPerQuery),
+				},
+			},
+			Required:             []string{"queries"},
+			AdditionalProperties: false,
+		},
+	}
+
+	handler := func(ctx context.Context, args map[string]any) (*ToolCallResult, error) {
+		recency, err := search.ParseRecency(stringArg(args, "recency"))
+		if err != nil {
+			return nil, fmt.Errorf("x_search: %w", err)
+		}
+		order := strings.ToLower(stringArg(args, "sort"))
+		if order != "" && order != "top" && order != "latest" {
+			return nil, fmt.Errorf("x_search: sort must be \"top\" or \"latest\", got %q", order)
+		}
+		replies, _ := args["include_replies"].(bool)
+		res, err := svc.SearchX(ctx, search.XRequest{
+			Queries:  asStringSlice(args["queries"]),
+			Recency:  recency,
+			MinLikes: parseIntArg(args, "min_likes", 0),
+			Latest:   order == "latest",
+			Replies:  replies || strings.EqualFold(stringArg(args, "include_replies"), "true"),
+			Limit:    parseIntArg(args, "limit", 0),
+		})
+		if err != nil {
+			return nil, err
+		}
+		ranked := "most liked first"
+		if res.Latest {
+			ranked = "newest first"
+		}
+		// 费用和用时写在开头：帖子多时，有的客户端只显示结果的前一万个字符。
+		text := fmt.Sprintf("**X posts: %d, %s** (searches: %d, %.1fs", len(res.Posts), ranked, len(res.Queries), res.Elapsed.Seconds())
+		if res.CostUSD > 0 {
+			text += fmt.Sprintf(", upstream cost $%.2f", res.CostUSD)
+		}
+		text += ")\n\n" + search.FormatXQueries(res.Queries) + "\n"
+		if len(res.Posts) == 0 {
+			text += "No post met the conditions. This does not mean that nothing was posted: try other words, a lower min_likes or a longer recency.\n"
+		} else {
+			text += "The author is the handle in the link. Authors, times and likes come from X and need no further check. For the full text, photos and videos of a post, use web_fetch with its link.\n\n"
+		}
+		text += search.FormatXList(res)
+		return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: text}}}, nil
 	}
 
 	return def, handler

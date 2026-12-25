@@ -81,6 +81,18 @@ func newRefProvider(cfg *config.Config) *refsource.Provider {
 	})
 }
 
+// newSearchService 供 search、x 命令和 MCP 共用。
+func newSearchService(cfg *config.Config, client *grok.Client) *search.Service {
+	return search.NewWithOptions(client, cfg.Model, search.Options{
+		Profiles:      searchProfiles(cfg),
+		Provider:      config.ResolveSearchProvider(cfg.SearchProvider, cfg.APIBaseURL),
+		RefProvider:   newRefProvider(cfg),
+		Tools:         cfg.SearchTools,
+		NeedsPrefetch: cfg.NeedsPrefetch,
+		X:             newXReader(cfg),
+	})
+}
+
 // newFetchService 供 fetch 命令和 MCP 共用。模型自己不能联网时不让它代读网页：它只能编造内容。
 func newFetchService(cfg *config.Config, client *grok.Client) *fetch.Service {
 	if cfg.NeedsPrefetch(cfg.Model) {
@@ -113,6 +125,8 @@ func main() {
 	switch cmd := os.Args[1]; cmd {
 	case "search":
 		os.Exit(runSearch(os.Args[2:]))
+	case "x":
+		os.Exit(runX(os.Args[2:]))
 	case "fetch":
 		os.Exit(runFetch(os.Args[2:]))
 	case "map":
@@ -137,12 +151,15 @@ func usage() {
 
 usage:
   openscry search [--model M] [--platform P] [--recency 24h|7d] [--timeout D] "your query"
+  openscry x      [--recency 24h|7d] [--min-likes N] [--latest] [--replies] [--limit N] [--timeout D] "query" ["query" ...]
+                                             (searches X posts; needs x_search in GROK_SEARCH_TOOLS)
   openscry fetch  [--timeout D] <url>        (https://x.com/<handle> lists the account's latest posts)
   openscry map    [--depth N] [--breadth N] [--limit N] [--instructions S] [--timeout D] <url>
   openscry plan   [--timeout D] "your research question"
   openscry mcp [--http :8080] [--tools core|all]  run the MCP adapter over stdio (default) or HTTP
                                core (default): web_search, web_fetch, web_map, research_plan,
-                                               web_search_batch, get_config_info
+                                               web_search_batch, get_config_info, and x_search
+                                               when GROK_SEARCH_TOOLS includes it
                                all: core + async submit/get/cancel/list_search_tasks
   openscry version    print version
 
@@ -200,15 +217,7 @@ usage: openscry search [--model M] [--platform P] [--recency 24h|7d] [--timeout 
 	}
 
 	client := grok.NewClientWithLimit(cfg.APIBaseURL, cfg.APIKey, cfg.RequestTimeout, cfg.UpstreamConcurrency)
-	provider := config.ResolveSearchProvider(cfg.SearchProvider, cfg.APIBaseURL)
-	svc := search.NewWithOptions(client, cfg.Model, search.Options{
-		Profiles:      searchProfiles(cfg),
-		Provider:      provider,
-		RefProvider:   newRefProvider(cfg),
-		Tools:         cfg.SearchTools,
-		NeedsPrefetch: cfg.NeedsPrefetch,
-		X:             newXReader(cfg),
-	})
+	svc := newSearchService(cfg, client)
 
 	// --timeout 作为显式预算参数交给服务层；不给上下文设截止时间，服务层才能区分
 	// "调用方要求的预算"与"传输层上限"。
@@ -258,6 +267,47 @@ usage: openscry search [--model M] [--platform P] [--recency 24h|7d] [--timeout 
 	return 0
 }
 
+func runX(args []string) int {
+	fs := flag.NewFlagSet("x", flag.ContinueOnError)
+	recencyFlag := fs.String("recency", "", "only posts published in this period (e.g. 24h, 7d); empty means no limit")
+	minLikes := fs.Int("min-likes", 0, "leave out posts with fewer likes; min_faves:N in a query overrides it")
+	latest := fs.Bool("latest", false, "newest posts first (default: most liked first)")
+	replies := fs.Bool("replies", false, "also return replies")
+	limit := fs.Int("limit", search.MaxXPerQuery, "posts per query, 1 to 10")
+	timeout := fs.Duration("timeout", 0, "request timeout override (e.g. 60s); 0 uses the config default")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	recency, err := search.ParseRecency(*recencyFlag)
+	if err == nil && fs.NArg() == 0 {
+		err = errors.New("missing query")
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, `usage: openscry x [--recency 24h|7d] [--min-likes N] [--latest] [--replies] [--limit N] [--timeout D] "query" ["query" ...]`)
+		return 2
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "config error:", err)
+		return 1
+	}
+	svc := newSearchService(cfg, grok.NewClientWithLimit(cfg.APIBaseURL, cfg.APIKey, cfg.RequestTimeout, cfg.UpstreamConcurrency))
+	res, err := svc.SearchX(context.Background(), search.XRequest{Queries: fs.Args(), Recency: recency, MinLikes: *minLikes, Latest: *latest, Replies: *replies, Limit: *limit, Timeout: *timeout})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "x search failed:", err)
+		return 1
+	}
+	fmt.Print(search.FormatXList(res))
+	fmt.Fprintf(os.Stderr, "%d posts; model: %s; elapsed: %.1fs", len(res.Posts), res.Model, res.Elapsed.Seconds())
+	if res.CostUSD > 0 {
+		fmt.Fprintf(os.Stderr, "; upstream cost: $%.3f", res.CostUSD)
+	}
+	fmt.Fprint(os.Stderr, "\n", search.FormatXQueries(res.Queries))
+	return 0
+}
+
 func runMCP(args []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	httpAddr := fs.String("http", "", "serve MCP over HTTP at this address (e.g. :8080) instead of stdio; overrides GROK_HTTP_ADDR")
@@ -277,14 +327,7 @@ func runMCP(args []string) int {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel(cfg.Debug)}))
 	client := grok.NewClientWithLimit(cfg.APIBaseURL, cfg.APIKey, cfg.RequestTimeout, cfg.UpstreamConcurrency)
 	provider := config.ResolveSearchProvider(cfg.SearchProvider, cfg.APIBaseURL)
-	searchSvc := search.NewWithOptions(client, cfg.Model, search.Options{
-		Profiles:      searchProfiles(cfg),
-		Provider:      provider,
-		RefProvider:   newRefProvider(cfg),
-		Tools:         cfg.SearchTools,
-		NeedsPrefetch: cfg.NeedsPrefetch,
-		X:             newXReader(cfg),
-	})
+	searchSvc := newSearchService(cfg, client)
 	fetchSvc := newFetchService(cfg, client)
 
 	srv := mcpserver.NewWithConfig(os.Stdin, os.Stdout, logger, mcpserver.EngineConfig{
@@ -323,6 +366,10 @@ func runMCP(args []string) int {
 
 	// Core tools: the request/response surface every agent drives.
 	srv.Register(mcpserver.WebSearchTool(searchSvc))
+	// 用不了的工具不列出来，否则调用方会先尝试它再失败。
+	if searchSvc.XSearchAvailable() {
+		srv.Register(mcpserver.XSearchTool(searchSvc))
+	}
 	srv.Register(mcpserver.WebFetchTool(fetchSvc))
 	srv.Register(mcpserver.WebMapTool(mapSvc))
 	srv.Register(mcpserver.ResearchPlanTool(planSvc))
@@ -373,6 +420,9 @@ func runMCP(args []string) int {
 	}()
 
 	tools := "web_search,web_fetch,web_map,research_plan,web_search_batch,get_config_info"
+	if searchSvc.XSearchAvailable() {
+		tools += ",x_search"
+	}
 	if toolset == "all" {
 		tools += ",submit_search_task,get_search_task_result,cancel_search_task,list_search_tasks"
 	}

@@ -99,7 +99,7 @@ func (s *Service) searchX(ctx context.Context, t xposts.Target) ([]xposts.Post, 
 	}
 	searchCtx, cancel := reserveFor(ctx, true) // 留出时间读取帖子
 	defer cancel()
-	out, err := s.client.CompleteDetailed(searchCtx, s.model, prompt.XLookupPrompt, prompt.XLookupUserContent(query, xSearchLimit), []string{"x_search"}, grok.NoReasoning())
+	out, err := s.client.CompleteDetailed(searchCtx, s.model, prompt.XLookupPrompt, prompt.XLookupUserContent(query, true, xSearchLimit), []string{"x_search"}, grok.NoReasoning())
 	if err != nil {
 		return nil, err
 	}

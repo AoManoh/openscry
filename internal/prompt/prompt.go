@@ -140,12 +140,19 @@ func FetchUserContent(url string) string {
 
 // XLookupPrompt makes the model return post addresses only. The posts are then
 // read from public post data, so a wrong ID cannot put words in anyone's mouth,
-// and the short answer keeps the generation cheap.
+// and the short answer keeps the generation cheap. One request carries one
+// query: asked to run several as given, the model may repeat them hundreds of
+// times, and every returned post is billed.
 const XLookupPrompt = "You look up posts on X. Run one x_keyword_search with exactly the query, mode and limit you are given. " +
-	"Output only the URLs of the posts it returns, one per line, newest first, in the form https://x.com/<handle>/status/<id>. " +
+	"Output only the URLs of the posts it returns, one per line, in the order returned, in the form https://x.com/<handle>/status/<id>. " +
 	"Copy each ID exactly from the search result; never guess one. If the search returns no posts, output NONE. No other text."
 
-// XLookupUserContent asks for the newest posts matching an X search query.
-func XLookupUserContent(query string, limit int) string {
-	return fmt.Sprintf("query: %s\nmode: Latest\nlimit: %d", query, limit)
+// XLookupUserContent asks for the posts matching an X search query: the newest
+// ones, or those X ranks highest.
+func XLookupUserContent(query string, latest bool, limit int) string {
+	mode := "Top"
+	if latest {
+		mode = "Latest"
+	}
+	return fmt.Sprintf("query: %s\nmode: %s\nlimit: %d", query, mode, limit)
 }
