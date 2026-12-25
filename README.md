@@ -33,7 +33,7 @@ MCP 工具面通过 `--tools` 分级：
 - **批量与后台结果。** `completion_state` 表示流是否完整，`evidence_status` 表示检索证据。`server_tool_calls` 未报告时为 `null`，明确未调用时为 `0`。`search_mode` 为 `native` 表示请求声明了托管工具，`undeclared` 表示没有声明，`prefetch` 表示 openscry 先检索、再让模型根据结果作答。`cited_sources_count` 和 `supplemental_sources_count` 分别统计引用与补充来源，后者保留 `origin` 提供方。`model` 是请求模型，`duration_ms` 和 `elapsed_s` 表示本次耗时。
 - **失败原因可供程序判断。** 上游调用失败时，除文字外还给出 `code`、`status`、`retryable`（再发一次是否安全）、`sent`（请求是否已经发出，已发出的可能已计费）、`retry_after_ms` 和 `request_id`，没有取得的信息不输出。单次调用在 `structuredContent`，批量子项和后台任务在 `structured_error`。`request_id` 同时以 `X-Request-ID` 发给上游，可用来查找对应的请求记录。
 - **时效性。** `recency`（CLI 为 `--recency`）限定内容的发布时间，如 `24h`、`7d`，由 openscry 按当前时间换算，调用方不需要知道当天日期。X 帖子由上游按日期过滤，需要启用 `x_search`；`extra_sources` 的结果由 Tavily、Firecrawl 按日期过滤；模型自己检索的网页没有过滤参数，由模型按要求取舍。
-- **X 帖子。** `web_fetch` 打开 `https://x.com/<账号>` 返回该账号的最新帖子，`https://x.com/<账号>/media` 只返回带图片或视频的，`/with_replies` 还包括回复别人的，帖子地址返回该帖和作者的后续串帖；每条都带发布时间、外部链接、图片和视频文件的直接地址。`web_search` 会核对回答提到的每条 X 帖子，单独列出时间、互动量和资源地址；帖子不存在、作者不符或超出时间范围时标为 `PROBLEM`。内容来自 FxTwitter 和 vxTwitter 的公开接口，不需要登录或密钥，openscry 只把账号名或帖子编号发给它们；受保护的账号读不到。账号的帖子列表每 30 分钟更新一次，结果中写明更新时间；接口给不出近期的列表时，改用 Grok 的 X 检索查找最新 10 条，这一步计费，实测约 0.05 美元，需要启用 `x_search`，没有启用时返回旧列表并给出警告。发布时间由帖子编号换算，不依赖这两个接口。
+- **X 帖子。** `web_fetch` 打开 `https://x.com/<账号>` 返回该账号最新的帖子（通常 12 条），`https://x.com/<账号>/media` 只返回带图片或视频的，`/with_replies` 还包括回复别人的，帖子地址返回该帖和作者的后续串帖；每条都带发布时间、外部链接、图片和视频文件的直接地址。`web_search` 会核对回答提到的每条 X 帖子，单独列出时间、互动量和资源地址；帖子不存在、作者与链接不符（包括账号已改名）或超出时间范围时标为 `PROBLEM`；有 X 帖子时，搜索会多用约 3 到 8 秒。内容来自 FxTwitter 和 vxTwitter 的公开接口，不需要登录或密钥，openscry 只把账号名或帖子编号发给它们；受保护的账号读不到。账号的帖子列表每 30 分钟更新一次，结果中写明更新时间；接口给不出近期的列表，或 `/media` 的列表里没有图片和视频时，改用 Grok 的 X 检索查找最新 10 条，这一步计费，实测约 0.05 美元，并在警告中说明；它需要启用 `x_search`，没有启用时返回旧列表并给出警告。发布时间由帖子编号换算，不依赖这两个接口。
 - **抓取。** 依次使用 Firecrawl、Tavily、Grok 和普通 HTTP。Firecrawl 每次重新读取网页；Tavily 更快，但可能返回几天前的副本，也可能漏掉代码和标题，由它返回时会给出警告。`.pdf` 地址先用 Tavily，因为 Firecrawl 对 PDF 按页计费。Firecrawl 确认网页不存在时，不再调用计费的模型。MCP 单次默认返回前 30,000 个字符，用 `offset` 续读，`max_chars` 可放宽到 200,000；CLI 返回全文。文档站混在正文里的整行 JSON 配置会去掉，并在警告中写明字符数。
 - **抓取警告与规划。** `web_fetch` 在正文前显示警告，CLI 将警告写入标准错误。Grok 生成的内容未经原文核实，引用前请查阅页面。前面的抓取方式失败时会列出名称；`GROK_FETCH_FALLBACK=strict` 禁用最后的 HTTP 提取，但仍允许 Grok 生成内容。HTTP 提取按低保真文本处理，收到部分响应或超出 4 MiB 输入、12,000 字符正文限制时会标注预览。GitHub blob/raw 链接会改写为 raw.githubusercontent.com；地址改写或 HTTP 重定向后，`fetched=` 标出实际地址。`research_plan` 不解析残缺的 JSON。
 - **搜索工具由请求显式声明。** 每次搜索都在请求的 `tools` 数组声明托管搜索工具（默认 `web_search`，可加 `x_search`），不依赖上游"自动搜索"；grok2api v3 的 Console 路由只执行客户端声明的工具。`GROK_SEARCH_TOOLS=none` 可关闭。
@@ -126,6 +126,8 @@ HTTP 传输的限制：请求正文上限 4 MiB，超过返回 `413`；读完一
 ```
 
 首次启动会拉取并编译（稍慢），之后走缓存秒级启动。
+
+**客户端的工具时限要大于 `GROK_REQUEST_TIMEOUT`（默认 120 秒）。** 需要多次搜索的问题可能超过 60 秒，客户端提前放弃时，已经发出的生成仍会计费。Codex 默认只等 60 秒，需要在 `config.toml` 的 `[mcp_servers.openscry-mcp]` 下加上 `tool_timeout_sec = 150`。
 
 **国内用户网络不好时**，在 `env` 中追加下面两项，走国内镜像加速拉取（海外或网络通畅的用户可省略）：
 
