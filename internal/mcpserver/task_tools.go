@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -44,6 +45,9 @@ func searchResultMap(res *search.Result) map[string]any {
 	}
 	if res.ServerToolCallsKnown {
 		m["server_tool_calls"] = res.ServerToolCalls
+	}
+	if res.CostUSD > 0 {
+		m["cost_usd"] = math.Round(res.CostUSD*1e4) / 1e4
 	}
 	if res.ExtraSources != nil {
 		m["extra_sources"] = res.ExtraSources

@@ -159,6 +159,8 @@ type Result struct {
 	// 计数不包含每次调用实际读取了哪个页面的信息。
 	ServerToolCalls      int
 	ServerToolCallsKnown bool
+	// CostUSD 是上游报告的费用，0 表示没有报告。
+	CostUSD float64
 	// Elapsed 是本次搜索（含重试）的端到端耗时，由服务层计时，调用方无需再括号计时。
 	Elapsed time.Duration
 	// ExtraSources 记录 extra_sources 参考检索的实际效果（请求数、新增数、与模型引用重复数、
@@ -317,7 +319,7 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	answer = sources.NumberCitations(answer, cited)
 	result := &Result{Content: answer, Model: model, SearchMode: mode, Sources: merged, Elapsed: time.Since(started),
 		CitedCount: len(cited), EvidenceStatus: "unverified", FinishReason: completion.FinishReason,
-		ServerToolCalls: completion.ServerToolCalls, ServerToolCallsKnown: completion.ServerToolCallsKnown,
+		ServerToolCalls: completion.ServerToolCalls, ServerToolCallsKnown: completion.ServerToolCallsKnown, CostUSD: completion.CostUSD,
 		CompletionState: completion.State, CompletionDetail: completion.Detail}
 	if useRef {
 		report := &ExtraSourcesReport{Requested: req.ExtraSources, ByOrigin: map[string]int{}}

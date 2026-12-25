@@ -118,6 +118,9 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 		} else {
 			text += "\n> tools: unknown"
 		}
+		if res.CostUSD > 0 {
+			text += fmt.Sprintf("\n> upstream cost: $%.3f", res.CostUSD)
+		}
 		text += fmt.Sprintf("\n> elapsed: %.1fs", res.Elapsed.Seconds())
 		// extra_sources 结算：要了几条、实际新增几条、几条与模型引用重复、哪家失败
 		if r := res.ExtraSources; r != nil {

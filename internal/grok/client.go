@@ -152,8 +152,10 @@ type streamChunk struct {
 	} `json:"choices"`
 	// num_server_side_tools_used 是 xAI/grok2api
 	// 的扩展字段，记录本次请求服务端执行了多少次托管工具调用（web_search 等）。
+	// cost_in_usd_ticks 是本次请求的费用，单位为 1e-10 美元。
 	Usage *struct {
-		NumServerSideToolsUsed *int `json:"num_server_side_tools_used"`
+		NumServerSideToolsUsed *int  `json:"num_server_side_tools_used"`
+		CostInUSDTicks         int64 `json:"cost_in_usd_ticks"`
 	} `json:"usage"`
 	Error *struct {
 		Code    string `json:"code"`
@@ -192,6 +194,8 @@ type Completion struct {
 	// 为 false 表示上游没有给出该字段（例如 Grok Web 路由或旧版网关）。
 	ServerToolCalls      int
 	ServerToolCallsKnown bool
+	// CostUSD 是上游报告的费用，0 表示没有报告。
+	CostUSD float64
 	// Citations 是按出现顺序收集、按 URL 去重的 url_citation 注解。
 	Citations []Citation
 	// FinishReason 保留首次异常原因，否则记录最后的正常原因。调用方须检查 State。
@@ -412,6 +416,9 @@ func parseSSE(ctx context.Context, body io.Reader) (*Completion, error) {
 						res.ServerToolCalls = n
 						res.ServerToolCallsKnown = true
 					}
+				}
+				if chunk.Usage != nil && chunk.Usage.CostInUSDTicks > 0 {
+					res.CostUSD = float64(chunk.Usage.CostInUSDTicks) / 1e10
 				}
 			}
 		}
