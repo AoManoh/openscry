@@ -417,7 +417,8 @@ func retrievedResults(results []sources.Source) string {
 	return b.String()
 }
 
-// failedProviders joins the names of the providers that failed, without repeats.
+// failedProviders joins the providers that failed, without repeats, each with
+// its reason: a removed endpoint and a used-up quota need different fixes.
 func failedProviders(failures []refsource.Failure) string {
 	seen := make(map[string]struct{})
 	var names []string
@@ -426,7 +427,7 @@ func failedProviders(failures []refsource.Failure) string {
 			continue
 		}
 		seen[f.Provider] = struct{}{}
-		names = append(names, f.Provider)
+		names = append(names, fmt.Sprintf("%s (%s)", f.Provider, strings.TrimPrefix(f.Message, f.Provider+" ")))
 	}
 	sort.Strings(names)
 	return strings.Join(names, "/")

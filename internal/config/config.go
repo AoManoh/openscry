@@ -70,7 +70,7 @@ const (
 	// Default extractor endpoints for the optional web_fetch fallback chain.
 	// They are only used when the corresponding API key is configured.
 	DefaultTavilyURL    = "https://api.tavily.com"
-	DefaultFirecrawlURL = "https://api.firecrawl.dev/v1"
+	DefaultFirecrawlURL = "https://api.firecrawl.dev/v2"
 
 	// DefaultMCPTools selects which tool set the MCP server exposes:
 	//   "core" (default) -- the six request/response tools agents actually

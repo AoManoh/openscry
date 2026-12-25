@@ -47,7 +47,7 @@ func New(opt Options) *Provider {
 		tavilyKey:    strings.TrimSpace(opt.TavilyAPIKey),
 		tavilyURL:    strings.TrimRight(firstNonEmpty(opt.TavilyAPIURL, "https://api.tavily.com"), "/"),
 		firecrawlKey: strings.TrimSpace(opt.FirecrawlAPIKey),
-		firecrawlURL: strings.TrimRight(firstNonEmpty(opt.FirecrawlAPIURL, "https://api.firecrawl.dev"), "/"),
+		firecrawlURL: strings.TrimRight(firstNonEmpty(opt.FirecrawlAPIURL, "https://api.firecrawl.dev/v2"), "/"),
 	}
 }
 
@@ -213,9 +213,8 @@ func (p *Provider) firecrawlSearch(ctx context.Context, query string, n int) ([]
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("firecrawl status %d", resp.StatusCode)
 	}
-	// Firecrawl /v1/search 返回 data: [ {url,title,description} ]，/v2/search 返回
-	// data: { web: [...] }。两种形态都接受，避免因 API 版本差异让整个 Firecrawl 层静默失效
-	// （2026-09-03 评测发现：此前只按 v2 形态解析，默认 v1 端点下每次都解析失败）。
+	// /v2/search 返回 data: { web: [...] }，/v1/search 返回 data: [ {url,title,description} ]。
+	// Firecrawl 官方服务已在 2026-12-17 移除 v1，自行部署的旧版本仍可能提供，两种形态都接受。
 	var out struct {
 		Data json.RawMessage `json:"data"`
 	}
@@ -244,15 +243,22 @@ func (p *Provider) firecrawlSearch(ctx context.Context, query string, n int) ([]
 		}
 		items = v2.Web
 	}
+	// v2 的 description 默认是与查询相关的网页段落，可达数千字符。批量和后台结果会原样输出它，
+	// 因此截短；上限与先检索再作答时每条摘要的长度相同。
+	const maxDescription = 1200
 	var src []sources.Source
 	for _, r := range items {
 		if strings.TrimSpace(r.URL) == "" {
 			continue
 		}
+		desc := []rune(strings.TrimSpace(r.Description))
+		if len(desc) > maxDescription {
+			desc = append(desc[:maxDescription:maxDescription], '…')
+		}
 		src = append(src, sources.Source{
 			Title:       strings.TrimSpace(r.Title),
 			URL:         strings.TrimSpace(r.URL),
-			Description: strings.TrimSpace(r.Description),
+			Description: string(desc),
 			Origin:      "firecrawl",
 		})
 	}

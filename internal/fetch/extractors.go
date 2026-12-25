@@ -58,7 +58,8 @@ func (s *Service) tavilyExtract(ctx context.Context, target string) (string, err
 // firecrawlScrape calls Firecrawl's /scrape endpoint and returns markdown.
 // Only invoked when a Firecrawl key is configured.
 func (s *Service) firecrawlScrape(ctx context.Context, target string) (string, error) {
-	body, err := json.Marshal(map[string]any{"url": target, "formats": []string{"markdown"}})
+	// v2 默认返回两天内的缓存；maxAge 设为 0 才会重新抓取，拿到网页当前的内容。
+	body, err := json.Marshal(map[string]any{"url": target, "formats": []string{"markdown"}, "maxAge": 0})
 	if err != nil {
 		return "", fmt.Errorf("firecrawl marshal request: %w", err)
 	}
@@ -79,10 +80,17 @@ func (s *Service) firecrawlScrape(ctx context.Context, target string) (string, e
 	var out struct {
 		Data struct {
 			Markdown string `json:"markdown"`
+			Metadata struct {
+				StatusCode int `json:"statusCode"`
+			} `json:"metadata"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return "", err
+	}
+	// 目标网页返回 404、403 等状态时，Firecrawl 仍报告抓取成功，正文是错误页，不能当成网页内容。
+	if code := out.Data.Metadata.StatusCode; code >= 400 {
+		return "", fmt.Errorf("target page returned HTTP %d", code)
 	}
 	return out.Data.Markdown, nil
 }

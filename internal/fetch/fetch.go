@@ -81,7 +81,7 @@ func New(client *grok.Client, opt Options) *Service {
 		tavilyKey:    strings.TrimSpace(opt.TavilyAPIKey),
 		tavilyURL:    strings.TrimRight(firstNonEmpty(opt.TavilyAPIURL, "https://api.tavily.com"), "/"),
 		firecrawlKey: strings.TrimSpace(opt.FirecrawlAPIKey),
-		firecrawlURL: strings.TrimRight(firstNonEmpty(opt.FirecrawlAPIURL, "https://api.firecrawl.dev"), "/"),
+		firecrawlURL: strings.TrimRight(firstNonEmpty(opt.FirecrawlAPIURL, "https://api.firecrawl.dev/v2"), "/"),
 		tools:        append([]string(nil), opt.Tools...),
 	}
 }
