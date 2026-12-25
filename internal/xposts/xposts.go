@@ -37,7 +37,7 @@ const (
 	Disabled = "none"
 
 	maxBody        = 8 << 20
-	lookupWorkers  = 10
+	lookupWorkers  = 24 // 接口第一次读取一条帖子要 3 秒左右，读 40 多条时少了会很慢
 	timelineDetail = 12 // 时间线只有 vxTwitter 可用时，补全链接的帖子数，也是返回的条数
 )
 
