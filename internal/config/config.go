@@ -132,6 +132,11 @@ type Config struct {
 	FirecrawlAPIKey string // FIRECRAWL_API_KEY
 	FirecrawlAPIURL string // FIRECRAWL_API_URL (default DefaultFirecrawlURL)
 
+	// Public post data for X (Twitter); no key needed. Empty selects the public
+	// instance, "none" turns the service off. See internal/xposts.
+	FxTwitterAPIURL string // FXTWITTER_API_URL
+	VxTwitterAPIURL string // VXTWITTER_API_URL
+
 	// Optional HTTP transport for the MCP server. When HTTPAddr is set (env
 	// or the `mcp --http` flag) the server serves JSON-RPC over HTTP instead
 	// of stdio. HTTPAPIKey is the bearer token clients must present; it is
@@ -248,6 +253,14 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("invalid GROK_MCP_TOOLS: %w", err)
 		}
 		cfg.MCPTools = v
+	}
+
+	for name, dst := range map[string]*string{"FXTWITTER_API_URL": &cfg.FxTwitterAPIURL, "VXTWITTER_API_URL": &cfg.VxTwitterAPIURL} {
+		raw := strings.TrimSpace(os.Getenv(name))
+		if u, err := url.Parse(raw); raw != "" && !strings.EqualFold(raw, "none") && (err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https")) {
+			return nil, fmt.Errorf("invalid %s (want an http/https address, or none to turn it off)", name)
+		}
+		*dst = raw
 	}
 
 	tools, err := ParseSearchTools(os.Getenv("GROK_SEARCH_TOOLS"))

@@ -120,18 +120,24 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 }
 
 // WebFetchTool builds the `web_fetch` tool: retrieve a URL's content as
-// Markdown via the multi-tier fallback chain (Tavily → Firecrawl → Grok →
-// basic HTTP). Degradation is visible — the winning tier is noted in the
-// output, and a total failure reports the tiers tried.
+// Markdown via the multi-tier fallback chain (Firecrawl → Tavily → Grok →
+// basic HTTP; X addresses have their own reader). Degradation is visible — the
+// winning tier is noted in the output, and a total failure reports the tiers
+// tried. Long pages are returned in parts.
 func WebFetchTool(svc *fetch.Service) (Tool, ToolHandler) {
 	def := Tool{
 		Name: "web_fetch",
-		Description: "Fetch a URL and return its content as structured Markdown. Tries multiple " +
-			"extractors in order (Tavily, Firecrawl, Grok, then a basic HTTP fallback) under a " +
-			"single timeout budget; the first non-empty result wins and the tier used is reported. " +
-			"On total failure the tiers tried are listed. When GROK_FETCH_FALLBACK=strict, the " +
-			"basic-HTTP fallback is disabled. Grok output is model-generated, not verified page text. " +
-			"Check warnings for failed tiers and partial HTTP previews.",
+		Description: "Fetch a URL and return its content as structured Markdown. " +
+			"For X (Twitter), pass https://x.com/<handle> for the account's latest posts, " +
+			"https://x.com/<handle>/media for those with photos or videos, /with_replies to include replies " +
+			"to others, or a post URL for the post and its thread: each post comes with its UTC time, links, " +
+			"and direct photo and video URLs. " +
+			"This is faster and more complete than web_search for a known account or post, and free " +
+			"unless the free list is out of date, when a billed Grok X search finds the newest posts. " +
+			"Other pages try several extractors in order (Firecrawl, Tavily, Grok, then basic HTTP); " +
+			"the tier used is reported, and on total failure the tiers tried are listed. " +
+			"Read the warnings: they flag older copies, model-generated text and partial previews. " +
+			"Long pages are returned in parts; continue with offset.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{

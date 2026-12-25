@@ -130,3 +130,15 @@ const FetchPrompt = "# Profile: Web Content Fetcher\n\n" +
 func FetchUserContent(url string) string {
 	return url + "\n获取该网页内容并返回其结构化Markdown格式"
 }
+
+// XLookupPrompt makes the model return post addresses only. The posts are then
+// read from public post data, so a wrong ID cannot put words in anyone's mouth,
+// and the short answer keeps the generation cheap.
+const XLookupPrompt = "You look up posts on X. Run one x_keyword_search with exactly the query, mode and limit you are given. " +
+	"Output only the URLs of the posts it returns, one per line, newest first, in the form https://x.com/<handle>/status/<id>. " +
+	"Copy each ID exactly from the search result; never guess one. If the search returns no posts, output NONE. No other text."
+
+// XLookupUserContent asks for the newest posts matching an X search query.
+func XLookupUserContent(query string, limit int) string {
+	return fmt.Sprintf("query: %s\nmode: Latest\nlimit: %d", query, limit)
+}

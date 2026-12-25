@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -33,6 +34,7 @@ import (
 	"github.com/AoManoh/openscry/internal/search"
 	"github.com/AoManoh/openscry/internal/tasks"
 	versioninfo "github.com/AoManoh/openscry/internal/version"
+	"github.com/AoManoh/openscry/internal/xposts"
 )
 
 // version 来自 Go build 信息（发布 tag / 伪版本 / devel），见 internal/version。
@@ -92,7 +94,14 @@ func newFetchService(cfg *config.Config, client *grok.Client) *fetch.Service {
 		FirecrawlAPIKey: cfg.FirecrawlAPIKey,
 		FirecrawlAPIURL: cfg.FirecrawlAPIURL,
 		Tools:           cfg.FetchTools(),
+		X:               newXReader(cfg),
+		XSearch:         slices.Contains(cfg.SearchTools, "x_search"),
 	})
+}
+
+// newXReader 供抓取和检索共用，读取公开的 X 帖子。
+func newXReader(cfg *config.Config) *xposts.Client {
+	return xposts.New(cfg.FxTwitterAPIURL, cfg.VxTwitterAPIURL)
 }
 
 func main() {
@@ -155,6 +164,8 @@ environment:
   GROK_MCP_TOOLS        optional, core|all (default core; all adds async task tools); --tools overrides it
   TAVILY_API_KEY        optional, enables Tavily tiers (web_fetch extract, web_map, web_search extra_sources)
   FIRECRAWL_API_KEY     optional, enables Firecrawl tiers (web_fetch scrape, web_search extra_sources)
+  FXTWITTER_API_URL     optional, public X post data for web_fetch and for checking X posts in answers
+  VXTWITTER_API_URL     (default: the public instances of FxTwitter and vxTwitter; none turns one off)
 `)
 }
 
@@ -321,6 +332,7 @@ func runMCP(args []string) int {
 		UpstreamConcurrency: cfg.UpstreamConcurrency,
 		Tavily:              cfg.TavilyAPIKey != "",
 		Firecrawl:           cfg.FirecrawlAPIKey != "",
+		XPosts:              newXReader(cfg).Available(),
 		Toolset:             toolset,
 		SearchTools:         cfg.SearchTools,
 		PrefetchModels:      cfg.PrefetchModels,

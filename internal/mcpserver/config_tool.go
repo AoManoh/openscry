@@ -31,6 +31,7 @@ type ConfigInfo struct {
 	UpstreamConcurrency int    `json:"upstream_concurrency"`
 	Tavily              bool   `json:"tavily_enabled"`
 	Firecrawl           bool   `json:"firecrawl_enabled"`
+	XPosts              bool   `json:"x_posts_enabled"`
 	Toolset             string `json:"toolset"` // core | all
 	// SearchTools 是搜索请求声明的托管工具类型（GROK_SEARCH_TOOLS）；空切片表示
 	// 不声明。暴露它是为了让调用方能直接判断"搜索为什么没有来源"。
@@ -58,6 +59,7 @@ func (c ConfigInfo) Map() map[string]any {
 		"upstream_concurrency": c.UpstreamConcurrency,
 		"tavily_enabled":       c.Tavily,
 		"firecrawl_enabled":    c.Firecrawl,
+		"x_posts_enabled":      c.XPosts,
 		"toolset":              c.Toolset,
 		"search_tools":         orEmpty(c.SearchTools),
 		"prefetch_models":      orEmpty(c.PrefetchModels),

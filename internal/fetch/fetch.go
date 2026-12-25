@@ -10,8 +10,10 @@
 //  3. Grok fetch        (grok2api /chat/completions + FetchPrompt)
 //  4. basic HTTP        (GET + HTML-to-text), last resort
 //
-// PDFs go to Tavily first: Firecrawl bills them per page and a PDF rarely
-// changes.
+// Two kinds of address take another route. PDFs go to Tavily first: Firecrawl
+// bills them per page and a PDF rarely changes. X (Twitter) accounts and posts
+// are read from public post data (see x.go), then Tavily; the other tiers cannot
+// read X.
 //
 // Degradation policy (Strict): when Strict is false (the default, "full")
 // the chain runs to completion including the basic-HTTP last resort. When
@@ -40,6 +42,7 @@ import (
 	"github.com/AoManoh/openscry/internal/prompt"
 	"github.com/AoManoh/openscry/internal/resilience"
 	"github.com/AoManoh/openscry/internal/sources"
+	"github.com/AoManoh/openscry/internal/xposts"
 )
 
 // Service runs the web_fetch fallback chain. It is safe for concurrent use.
@@ -57,7 +60,9 @@ type Service struct {
 	// tools 是 Grok 层请求声明的托管工具（通常只有 web_search）。xAI 的 web_search
 	// 服务端工具组含 browse_page / open_page，模型借此才能真正打开目标 URL，
 	// 否则 Console 路由下只能回复 FetchFailureSentinel。
-	tools []string
+	tools   []string
+	x       *xposts.Client
+	xSearch bool
 }
 
 // Options configures the fetch service. The Tavily and Firecrawl tiers are
@@ -74,6 +79,10 @@ type Options struct {
 	// Tools 是 Grok 层声明的托管工具类型；接线时传入 config.Config.FetchTools()。
 	// 空表示不声明，保持历史请求形态。
 	Tools []string
+	// X reads X (Twitter) addresses. nil treats them like any other page.
+	X *xposts.Client
+	// XSearch 表示可以声明 x_search。免费接口给不出最新帖子时，用它查找。
+	XSearch bool
 }
 
 // New builds a fetch Service over the given grok client.
@@ -89,6 +98,8 @@ func New(client *grok.Client, opt Options) *Service {
 		firecrawlKey: strings.TrimSpace(opt.FirecrawlAPIKey),
 		firecrawlURL: strings.TrimRight(firstNonEmpty(opt.FirecrawlAPIURL, "https://api.firecrawl.dev/v2"), "/"),
 		tools:        append([]string(nil), opt.Tools...),
+		x:            opt.X,
+		xSearch:      opt.XSearch,
 	}
 }
 
@@ -96,7 +107,7 @@ func New(client *grok.Client, opt Options) *Service {
 type Result struct {
 	URL     string
 	Content string
-	Tier    string // which extractor produced the content: firecrawl|tavily|grok|http
+	Tier    string // which extractor produced the content: firecrawl|tavily|grok|http|x
 	Model   string // set only when Tier == "grok"
 	Warning string
 	// FetchedURL 包含 GitHub 地址改写或 HTTP 重定向后的最终地址。
@@ -202,6 +213,25 @@ func (s *Service) FetchWithTimeout(ctx context.Context, rawURL string, timeout t
 		return result, nil
 	}
 
+	xTarget, isX := xposts.ParseURL(target)
+	isX = isX && s.x.Available()
+	if isX {
+		// 读不到 X 的普通 HTTP 不会用到，不必给它留时间。
+		xCtx, cancelX := reserveFor(opCtx, s.tavilyKey != "")
+		result, err := s.readX(xCtx, xTarget)
+		cancelX()
+		if err == nil {
+			return success(result)
+		}
+		if errors.Is(err, xposts.ErrNotFound) {
+			return nil, fmt.Errorf("fetch: %s: %w", target, err)
+		}
+		record("x", err)
+		if opCtx.Err() != nil {
+			return nil, s.chainErr(target, trace, opCtx.Err())
+		}
+	}
+
 	// 抓取服务。Tavily 快，但可能返回几天前的副本，还会漏掉代码和标题，因此先用重新读取网页的 Firecrawl。
 	type extractor struct {
 		tier, key string
@@ -211,6 +241,9 @@ func (s *Service) FetchWithTimeout(ctx context.Context, rawURL string, timeout t
 	pdf := isPDF(target)
 	if pdf {
 		chain[0], chain[1] = chain[1], chain[0]
+	}
+	if isX {
+		chain = chain[1:] // Firecrawl 对账号页只返回简介，会被误当成没有帖子
 	}
 	var gone *pageGoneError
 	for i, e := range chain {
@@ -244,6 +277,10 @@ func (s *Service) FetchWithTimeout(ctx context.Context, rawURL string, timeout t
 		if opCtx.Err() != nil {
 			return nil, s.chainErr(target, trace, opCtx.Err())
 		}
+	}
+	if isX {
+		// 模型的网页工具和普通 HTTP 都读不到 X，只会返回登录页或编造的内容。
+		return nil, fmt.Errorf("%w; for X posts, try web_search with platform X", s.chainErr(target, trace, nil))
 	}
 
 	// Tier 3: Grok fetch via grok2api (FetchPrompt asks the model for the
