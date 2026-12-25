@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/AoManoh/openscry/internal/fetch"
 	"github.com/AoManoh/openscry/internal/mapper"
@@ -142,12 +143,21 @@ func WebFetchTool(svc *fetch.Service) (Tool, ToolHandler) {
 					Type:        "string",
 					Description: "Optional total fetch budget as a Go duration (e.g. \"30s\", \"2m\"). Empty uses the configured fetch timeout.",
 				},
+				"offset": {
+					Type:        "integer",
+					Description: "Character position to read from. Use the value given at the end of a truncated result; default 0 fetches the page anew.",
+				},
+				"max_chars": {
+					Type:        "integer",
+					Description: "Maximum characters to return (default 30000, max 200000).",
+				},
 			},
 			Required:             []string{"url"},
 			AdditionalProperties: false,
 		},
 	}
 
+	var pages pageCache
 	handler := func(ctx context.Context, args map[string]any) (*ToolCallResult, error) {
 		rawURL, _ := args["url"].(string)
 		// timeout 作为显式预算参数交给服务层，而不是包装成请求上下文的截止时间：服务层
@@ -160,21 +170,40 @@ func WebFetchTool(svc *fetch.Service) (Tool, ToolHandler) {
 			}
 			budget = d
 		}
-		res, err := svc.FetchWithTimeout(ctx, rawURL, budget)
+		offset, limit := parseIntArg(args, "offset", 0), min(parseIntArg(args, "max_chars", defaultMaxChars), maxMaxChars)
+		var res *fetch.Result
+		if offset > 0 {
+			res = pages.get(rawURL)
+		}
+		if res == nil {
+			var err error
+			if res, err = svc.FetchWithTimeout(ctx, rawURL, budget); err != nil {
+				return nil, err
+			}
+		}
+		content, next, total, err := slicePage(res.Content, offset, limit)
 		if err != nil {
 			return nil, err
 		}
 		// Prefix a non-rendering HTML comment so the consumer can see which
 		// tier produced the content (e.g. low-fidelity "http" vs "grok").
-		header := fmt.Sprintf("<!-- openscry web_fetch: tier=%s url=%s -->\n", res.Tier, res.URL)
+		header := fmt.Sprintf("<!-- openscry web_fetch: tier=%s url=%s", res.Tier, res.URL)
 		if res.FetchedURL != "" && res.FetchedURL != res.URL {
-			header = fmt.Sprintf("<!-- openscry web_fetch: tier=%s url=%s fetched=%s -->\n", res.Tier, res.URL, res.FetchedURL)
+			header += " fetched=" + res.FetchedURL
 		}
+		if offset > 0 || next > 0 {
+			header += fmt.Sprintf(" chars=%d-%d/%d", offset, offset+utf8.RuneCountInString(content), total)
+		}
+		header += " -->\n"
 		if res.Warning != "" {
 			header += "> warning: " + res.Warning + "\n\n"
 		}
+		if next > 0 {
+			pages.put(rawURL, res)
+			content = strings.TrimRight(content, "\n") + fmt.Sprintf("\n\n> truncated: this is part of a %d-character page; call web_fetch again with offset=%d to read on", total, next)
+		}
 		return &ToolCallResult{
-			Content: []ContentItem{{Type: "text", Text: header + res.Content}},
+			Content: []ContentItem{{Type: "text", Text: header + content}},
 		}, nil
 	}
 
