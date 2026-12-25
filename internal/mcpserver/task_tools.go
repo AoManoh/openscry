@@ -87,6 +87,10 @@ func batchItemsResult(items []search.BatchItem) map[string]any {
 // params. It returns an error for an unknown kind so submit_search_task can
 // fail loud rather than enqueue an unrunnable task.
 func buildSearchRunner(svc *search.Service, kind string, params map[string]any) (tasks.Runner, error) {
+	recency, err := search.ParseRecency(asString(params["recency"]))
+	if err != nil {
+		return nil, fmt.Errorf("submit_search_task: %w", err)
+	}
 	switch kind {
 	case "web_search":
 		query, _ := params["query"].(string)
@@ -99,6 +103,7 @@ func buildSearchRunner(svc *search.Service, kind string, params map[string]any) 
 				Platform:     asString(params["platform"]),
 				Model:        asString(params["model"]),
 				ExtraSources: asInt(params["extra_sources"]),
+				Recency:      recency,
 			})
 			if err != nil {
 				return nil, err
@@ -115,6 +120,7 @@ func buildSearchRunner(svc *search.Service, kind string, params map[string]any) 
 				Platform:     asString(params["platform"]),
 				Model:        asString(params["model"]),
 				ExtraSources: asInt(params["extra_sources"]),
+				Recency:      recency,
 			})
 			return batchItemsResult(items), nil
 		}, nil
@@ -140,6 +146,7 @@ func WebSearchBatchTool(svc *search.Service) (Tool, ToolHandler) {
 					Items:       &Property{Type: "string"},
 				},
 				"platform":      {Type: "string", Description: "Optional shared platform focus applied to every query."},
+				"recency":       {Type: "string", Description: recencyDescription},
 				"model":         {Type: "string", Description: "Optional shared per-call model override."},
 				"extra_sources": {Type: "integer", Description: "Extra reference sources per query from Tavily/Firecrawl (0 disables)."},
 			},
@@ -152,7 +159,12 @@ func WebSearchBatchTool(svc *search.Service) (Tool, ToolHandler) {
 		if len(queries) == 0 {
 			return nil, fmt.Errorf("web_search_batch: 'queries' must be a non-empty array of strings")
 		}
+		recency, err := search.ParseRecency(stringArg(args, "recency"))
+		if err != nil {
+			return nil, fmt.Errorf("web_search_batch: %w", err)
+		}
 		items := svc.BatchSearch(ctx, queries, search.BatchOptions{
+			Recency:      recency,
 			Platform:     stringArg(args, "platform"),
 			Model:        stringArg(args, "model"),
 			ExtraSources: parseIntArg(args, "extra_sources", 0),
@@ -180,6 +192,7 @@ func SubmitSearchTaskTool(store *tasks.Store, svc *search.Service) (Tool, ToolHa
 				"query":         {Type: "string", Description: "Query for kind=web_search."},
 				"queries":       {Type: "array", Description: "Queries for kind=web_search_batch (max 32).", Items: &Property{Type: "string"}},
 				"platform":      {Type: "string", Description: "Optional platform focus."},
+				"recency":       {Type: "string", Description: recencyDescription},
 				"model":         {Type: "string", Description: "Optional per-call model override."},
 				"extra_sources": {Type: "integer", Description: "Extra reference sources from Tavily/Firecrawl (0 disables)."},
 			},
@@ -324,6 +337,9 @@ func taskParams(args map[string]any) map[string]any {
 	}
 	if v := stringArg(args, "model"); v != "" {
 		p["model"] = v
+	}
+	if v := stringArg(args, "recency"); v != "" {
+		p["recency"] = v
 	}
 	if v := parseIntArg(args, "extra_sources", 0); v > 0 {
 		p["extra_sources"] = v

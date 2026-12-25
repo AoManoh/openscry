@@ -136,8 +136,8 @@ func usage() {
 	fmt.Fprint(os.Stderr, `openscry `+version+` - Grok-backed web search (CLI core + thin MCP)
 
 usage:
-  openscry search [--model M] [--platform P] [--timeout D] "your query"
-  openscry fetch  [--timeout D] <url>
+  openscry search [--model M] [--platform P] [--recency 24h|7d] [--timeout D] "your query"
+  openscry fetch  [--timeout D] <url>        (https://x.com/<handle> lists the account's latest posts)
   openscry map    [--depth N] [--breadth N] [--limit N] [--instructions S] [--timeout D] <url>
   openscry plan   [--timeout D] "your research question"
   openscry mcp [--http :8080] [--tools core|all]  run the MCP adapter over stdio (default) or HTTP
@@ -174,6 +174,7 @@ func runSearch(args []string) int {
 	model := fs.String("model", "", "per-call model override (default: the configured $GROK_MODEL)")
 	platform := fs.String("platform", "", "platform focus (e.g. GitHub, Reddit)")
 	extraSources := fs.Int("extra-sources", 0, "extra reference sources from Tavily/Firecrawl search (0 disables)")
+	recencyFlag := fs.String("recency", "", "only content published in this period (e.g. 24h, 7d); empty means no limit")
 	timeout := fs.Duration("timeout", 0, "request timeout override (e.g. 60s); 0 uses the config default")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -182,7 +183,13 @@ func runSearch(args []string) int {
 	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if query == "" {
 		fmt.Fprintln(os.Stderr, `error: missing query
-usage: openscry search [--model M] [--platform P] [--timeout D] "your query"`)
+usage: openscry search [--model M] [--platform P] [--recency 24h|7d] [--timeout D] "your query"`)
+		return 2
+	}
+
+	recency, err := search.ParseRecency(*recencyFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
 		return 2
 	}
 
@@ -204,7 +211,7 @@ usage: openscry search [--model M] [--platform P] [--timeout D] "your query"`)
 
 	// --timeout 作为显式预算参数交给服务层；不给上下文设截止时间，服务层才能区分
 	// "调用方要求的预算"与"传输层上限"。
-	res, err := svc.Search(context.Background(), search.Request{Query: query, Platform: *platform, Model: *model, ExtraSources: *extraSources, Timeout: *timeout})
+	res, err := svc.Search(context.Background(), search.Request{Query: query, Platform: *platform, Model: *model, ExtraSources: *extraSources, Recency: recency, Timeout: *timeout})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "search failed:", err)
 		return 1

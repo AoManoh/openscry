@@ -32,7 +32,11 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 				},
 				"platform": {
 					Type:        "string",
-					Description: "Optional platform to focus on (e.g. GitHub, Reddit). Leave empty for general web search.",
+					Description: "Optional platform to focus on (e.g. X, GitHub, Reddit). Leave empty for general web search.",
+				},
+				"recency": {
+					Type:        "string",
+					Description: recencyDescription,
 				},
 				"model": {
 					Type:        "string",
@@ -52,12 +56,17 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 		query, _ := args["query"].(string)
 		platform, _ := args["platform"].(string)
 		model, _ := args["model"].(string)
+		recency, err := search.ParseRecency(stringArg(args, "recency"))
+		if err != nil {
+			return nil, fmt.Errorf("web_search: %w", err)
+		}
 
 		res, err := svc.Search(ctx, search.Request{
 			Query:        query,
 			Platform:     platform,
 			Model:        model,
 			ExtraSources: parseIntArg(args, "extra_sources", 0),
+			Recency:      recency,
 		})
 		if err != nil {
 			return nil, err
@@ -118,6 +127,8 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 
 	return def, handler
 }
+
+const recencyDescription = "Only include content published in this period, in hours or days: \"24h\", \"7d\". Use it for latest news, recent posts and other time-sensitive questions; the server knows the current time. Enforced for X posts, requested from the model for web pages. Empty means no limit."
 
 // WebFetchTool builds the `web_fetch` tool: retrieve a URL's content as
 // Markdown via the multi-tier fallback chain (Firecrawl → Tavily → Grok →

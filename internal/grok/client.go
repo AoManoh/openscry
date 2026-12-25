@@ -105,6 +105,8 @@ type chatMessage struct {
 // （enable_image_understanding 等）由上游按默认值规范化。
 type hostedTool struct {
 	Type string `json:"type"`
+	// FromDate 只用于 x_search，格式为 YYYY-MM-DD，见 XSearchFrom。
+	FromDate string `json:"from_date,omitempty"`
 }
 
 type chatRequest struct {
@@ -115,6 +117,21 @@ type chatRequest struct {
 	// 未声明时请求形态与历史版本逐字节一致。
 	Tools      []hostedTool `json:"tools,omitempty"`
 	ToolChoice string       `json:"tool_choice,omitempty"`
+}
+
+// Option 调整单次请求，不传时请求形状不变。
+type Option func(*chatRequest)
+
+// XSearchFrom 让 x_search 只返回 day 当天（UTC）零点以后的帖子，由上游强制执行。
+// 没有声明 x_search 时不起作用；web_search 没有对应的参数。
+func XSearchFrom(day time.Time) Option {
+	return func(r *chatRequest) {
+		for i := range r.Tools {
+			if r.Tools[i].Type == "x_search" {
+				r.Tools[i].FromDate = day.UTC().Format(time.DateOnly)
+			}
+		}
+	}
 }
 
 type streamChunk struct {
@@ -212,7 +229,7 @@ func (c *Client) CompleteWithTools(ctx context.Context, model, systemPrompt, use
 
 // CompleteDetailed 是 CompleteWithTools 的完整版本：除正文外返回服务端工具
 // 调用计数、url_citation 注解与流完整性判定。搜索、抓取和规划分别按 State 处理异常。
-func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, userContent string, tools []string) (_ *Completion, retErr error) {
+func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, userContent string, tools []string, opts ...Option) (_ *Completion, retErr error) {
 	if _, ok := ctx.Deadline(); !ok && c.timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.timeout)
@@ -234,6 +251,9 @@ func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, user
 	}
 	if len(body.Tools) > 0 {
 		body.ToolChoice = "auto"
+	}
+	for _, opt := range opts {
+		opt(&body)
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {

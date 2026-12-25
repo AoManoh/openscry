@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/AoManoh/openscry/internal/sources"
 )
@@ -72,7 +73,9 @@ type Failure struct {
 // via a `round(extra_sources * 1)` leftover, gave Firecrawl the whole quota
 // and Tavily zero when both were configured): here the quota is split roughly
 // evenly so both tiers contribute, widening source diversity.
-func (p *Provider) Search(ctx context.Context, query string, n int) ([]sources.Source, []Failure) {
+//
+// A non-zero since limits the results to pages published on or after that day.
+func (p *Provider) Search(ctx context.Context, query string, n int, since time.Time) ([]sources.Source, []Failure) {
 	query = strings.TrimSpace(query)
 	if query == "" || n <= 0 || !p.Available() {
 		return nil, nil
@@ -106,7 +109,7 @@ func (p *Provider) Search(ctx context.Context, query string, n int) ([]sources.S
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			src, err := p.tavilySearch(ctx, query, tavilyN)
+			src, err := p.tavilySearch(ctx, query, tavilyN, since)
 			record("tavily", src, err)
 		}()
 	}
@@ -114,7 +117,7 @@ func (p *Provider) Search(ctx context.Context, query string, n int) ([]sources.S
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			src, err := p.firecrawlSearch(ctx, query, firecrawlN)
+			src, err := p.firecrawlSearch(ctx, query, firecrawlN, since)
 			record("firecrawl", src, err)
 		}()
 	}
@@ -143,14 +146,19 @@ func (p *Provider) allocate(n int) (tavilyN, firecrawlN int) {
 }
 
 // tavilySearch calls Tavily's /search endpoint (query -> ranked results).
-func (p *Provider) tavilySearch(ctx context.Context, query string, n int) ([]sources.Source, error) {
-	body, err := json.Marshal(map[string]any{
+func (p *Provider) tavilySearch(ctx context.Context, query string, n int, since time.Time) ([]sources.Source, error) {
+	params := map[string]any{
 		"query":               query,
 		"max_results":         n,
 		"search_depth":        "advanced",
 		"include_raw_content": false,
 		"include_answer":      false,
-	})
+	}
+	if !since.IsZero() {
+		// 只给 start_date 时，查不到发布日期的网页仍会返回。
+		params["start_date"], params["filter_by_published_date"] = since.Format(time.DateOnly), true
+	}
+	body, err := json.Marshal(params)
 	if err != nil {
 		return nil, fmt.Errorf("tavily marshal request: %w", err)
 	}
@@ -194,8 +202,12 @@ func (p *Provider) tavilySearch(ctx context.Context, query string, n int) ([]sou
 }
 
 // firecrawlSearch calls Firecrawl's /search endpoint (query -> web results).
-func (p *Provider) firecrawlSearch(ctx context.Context, query string, n int) ([]sources.Source, error) {
-	body, err := json.Marshal(map[string]any{"query": query, "limit": n})
+func (p *Provider) firecrawlSearch(ctx context.Context, query string, n int, since time.Time) ([]sources.Source, error) {
+	params := map[string]any{"query": query, "limit": n}
+	if !since.IsZero() {
+		params["tbs"] = "cdr:1,cd_min:" + since.Format("01/02/2006")
+	}
+	body, err := json.Marshal(params)
 	if err != nil {
 		return nil, fmt.Errorf("firecrawl marshal request: %w", err)
 	}

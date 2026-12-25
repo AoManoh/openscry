@@ -39,6 +39,7 @@ type BatchOptions struct {
 	Platform     string
 	Model        string
 	ExtraSources int
+	Recency      time.Duration
 	Concurrency  int // max concurrent sub-queries; <= 0 uses the default
 	// Timeout 是每个子查询各自的显式预算（语义同 Request.Timeout），0 表示使用搜索档位。
 	// 它按子查询而不是按整个批次计量：批次内的子查询并发执行，逐条预算才与单次搜索一致。
@@ -88,6 +89,7 @@ func (s *Service) BatchSearch(ctx context.Context, queries []string, opt BatchOp
 				Platform:     opt.Platform,
 				Model:        opt.Model,
 				ExtraSources: opt.ExtraSources,
+				Recency:      opt.Recency,
 				Timeout:      opt.Timeout,
 			})
 			if err != nil {

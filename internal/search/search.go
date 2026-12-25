@@ -125,6 +125,8 @@ type Request struct {
 	// concurrently with the Grok answer and merged into Result.Sources. It is
 	// a no-op when no RefProvider is configured.
 	ExtraSources int
+	// Recency 大于 0 时只要这段时间内发布的内容，见 ParseRecency。
+	Recency time.Duration
 	// Timeout 是调用方的显式预算（CLI --timeout / MCP timeout 参数），0 表示使用服务的
 	// 搜索档位。预算以参数而不是父上下文截止时间传递，是为了让服务层能区分"调用方要
 	// 求的预算"与"传输层的请求上限"：后者只应收紧预算，不应替代默认预算。
@@ -206,6 +208,13 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 		return nil, resilience.ErrCircuitOpen
 	}
 	userContent := buildUserContent(query, req.Platform)
+	var since time.Time
+	var options []grok.Option
+	if req.Recency > 0 {
+		since = time.Now().UTC().Add(-req.Recency)
+		userContent += recencyInstruction(since, req.Recency)
+		options = append(options, grok.XSearchFrom(since))
+	}
 
 	budget := req.Timeout
 	if budget <= 0 {
@@ -230,7 +239,7 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 		// 模型不能联网：先检索，把结果交给它作答，也不声明它用不了的工具。检索最多用掉三分之一的
 		// 时间，一个检索服务卡住时，另一个的结果仍来得及用上。
 		refCtx, cancelRef := context.WithTimeout(opCtx, budget/3)
-		refSrc, refFailures = s.refProvider.Search(refCtx, strings.TrimSpace(query+" "+req.Platform), max(req.ExtraSources, prefetchResults))
+		refSrc, refFailures = s.refProvider.Search(refCtx, strings.TrimSpace(query+" "+req.Platform), max(req.ExtraSources, prefetchResults), since)
 		cancelRef()
 		if len(refSrc) == 0 {
 			return nil, s.prefetchError(model, refFailures)
@@ -245,7 +254,7 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 		refWG.Add(1)
 		go func() {
 			defer refWG.Done()
-			refSrc, refFailures = s.refProvider.Search(opCtx, query, req.ExtraSources)
+			refSrc, refFailures = s.refProvider.Search(opCtx, query, req.ExtraSources, since)
 		}()
 	}
 
@@ -253,7 +262,7 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 		var out *grok.Completion
 		gerr := s.breaker.Guard(func() error {
 			var e error
-			out, e = s.client.CompleteDetailed(c, model, prompt.SearchPrompt, userContent, tools)
+			out, e = s.client.CompleteDetailed(c, model, prompt.SearchPrompt, userContent, tools, options...)
 			// 没有正常结束的响应属于上游故障，要让熔断器看到；长度截断和内容过滤是正常应答。
 			if e == nil && out.State != grok.StateTruncated && out.State != grok.StateFiltered {
 				e = incompleteAnswer(out)
