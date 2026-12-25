@@ -161,12 +161,14 @@ func (s *Service) Map(ctx context.Context, req Request) (*Result, error) {
 
 // tavilyMap calls Tavily's /map endpoint.
 func (s *Service) tavilyMap(ctx context.Context, target string, req Request) ([]string, error) {
+	// 默认会把站外链接（社交账号、建站服务商等）也算进结果和条数；普通 HTTP 方式一直只列站内网页。
 	body, err := json.Marshal(map[string]any{
-		"url":          target,
-		"max_depth":    req.MaxDepth,
-		"max_breadth":  req.MaxBreadth,
-		"limit":        req.Limit,
-		"instructions": req.Instructions,
+		"url":            target,
+		"max_depth":      req.MaxDepth,
+		"max_breadth":    req.MaxBreadth,
+		"limit":          req.Limit,
+		"instructions":   req.Instructions,
+		"allow_external": false,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("tavily marshal: %w", err)
