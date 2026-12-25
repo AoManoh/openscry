@@ -22,7 +22,10 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 			"Provide a clear, self-contained natural-language query. The model and provider " +
 			"are fixed by configuration; an unavailable model fails explicitly rather than " +
 			"silently switching to a different one. An incomplete stream fails without partial text. " +
-			"Check evidence and warnings: cited does not confirm page contents or support for each claim.",
+			"Check evidence and warnings: cited does not confirm page contents or support for each claim. " +
+			"X (Twitter) posts in the answer are checked and listed with their exact time, links and direct " +
+			"photo and video URLs; entries marked PROBLEM are wrong, removed or out of range. " +
+			"To read a known page, or one X account's latest posts, use web_fetch: it is faster.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
@@ -101,6 +104,9 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 				b.WriteString("\n")
 			}
 			text = b.String()
+		}
+		if len(res.XPosts) > 0 {
+			text += "\n" + search.FormatXPosts(res.XPosts)
 		}
 		text += fmt.Sprintf("\n\n> evidence: %s; completion: %s; search: %s", res.EvidenceStatus, res.CompletionState, res.SearchMode)
 		if res.Model != "" {

@@ -20,6 +20,7 @@ import (
 	"github.com/AoManoh/openscry/internal/refsource"
 	"github.com/AoManoh/openscry/internal/resilience"
 	"github.com/AoManoh/openscry/internal/sources"
+	"github.com/AoManoh/openscry/internal/xposts"
 )
 
 // Service performs web searches against a grok2api endpoint. It owns the
@@ -38,6 +39,7 @@ type Service struct {
 	// 不声明，请求形态与历史版本一致。
 	tools         []string
 	needsPrefetch func(model string) bool
+	x             *xposts.Client
 }
 
 // Options tunes the search service's resilience layer. The zero value is
@@ -57,6 +59,8 @@ type Options struct {
 	// NeedsPrefetch 判断模型是否自己不能联网。对这些模型，Search 先检索再让模型根据结果作答。
 	// nil 表示全部模型都能联网。通常传入 config.Config.NeedsPrefetch。
 	NeedsPrefetch func(model string) bool
+	// X 用来核对回答中的 X 帖子，nil 表示不核对。
+	X *xposts.Client
 }
 
 // New constructs a Service with default resilience settings.
@@ -102,6 +106,7 @@ func NewWithOptions(client *grok.Client, defaultModel string, opt Options) *Serv
 		refProvider:   refProvider,
 		tools:         append([]string(nil), opt.Tools...),
 		needsPrefetch: needsPrefetch,
+		x:             opt.X,
 		profiles:      opt.Profiles.Normalize(),
 		breaker:       resilience.NewBreaker(opt.Breaker),
 		retryOpts: resilience.RetryOptions{
@@ -159,6 +164,8 @@ type Result struct {
 	// ExtraSources 记录 extra_sources 参考检索的实际效果（请求数、新增数、与模型引用重复数、
 	// 按提供方分布）；未请求时为 nil。它让调用方能判断"要了 3 条为什么只多了 1 条"。
 	ExtraSources *ExtraSourcesReport
+	// XPosts 是回答中的 X 帖子逐条核对的结果，新的在前。
+	XPosts []XPost
 	// 成功的搜索只返回完整正文，异常结束原因通过错误返回。
 	CompletionState  grok.CompletionState
 	CompletionDetail string
@@ -359,6 +366,11 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	if !prefetch && len(cited) == 0 && len(merged) > 0 {
 		warnings = append(warnings, ExtraSourcesNotEvidenceWarning)
 	}
+	var xWarning string
+	if result.XPosts, xWarning = s.checkXPosts(opCtx, answer, cited, since); xWarning != "" {
+		warnings = append(warnings, xWarning)
+	}
+	result.Elapsed = time.Since(started)
 	result.Warning = strings.Join(warnings, "; ")
 	return result, nil
 }

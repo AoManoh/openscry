@@ -207,6 +207,7 @@ usage: openscry search [--model M] [--platform P] [--recency 24h|7d] [--timeout 
 		RefProvider:   newRefProvider(cfg),
 		Tools:         cfg.SearchTools,
 		NeedsPrefetch: cfg.NeedsPrefetch,
+		X:             newXReader(cfg),
 	})
 
 	// --timeout 作为显式预算参数交给服务层；不给上下文设截止时间，服务层才能区分
@@ -251,6 +252,9 @@ usage: openscry search [--model M] [--platform P] [--recency 24h|7d] [--timeout 
 			}
 		}
 	}
+	if len(res.XPosts) > 0 {
+		fmt.Fprint(os.Stderr, "\n", search.FormatXPosts(res.XPosts))
+	}
 	return 0
 }
 
@@ -279,6 +283,7 @@ func runMCP(args []string) int {
 		RefProvider:   newRefProvider(cfg),
 		Tools:         cfg.SearchTools,
 		NeedsPrefetch: cfg.NeedsPrefetch,
+		X:             newXReader(cfg),
 	})
 	fetchSvc := newFetchService(cfg, client)
 

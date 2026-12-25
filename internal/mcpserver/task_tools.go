@@ -51,6 +51,9 @@ func searchResultMap(res *search.Result) map[string]any {
 	if len(res.Sources) > 0 {
 		m["sources"] = res.Sources
 	}
+	if len(res.XPosts) > 0 {
+		m["x_posts"] = res.XPosts
+	}
 	if res.Warning != "" {
 		m["warning"] = res.Warning
 	}
