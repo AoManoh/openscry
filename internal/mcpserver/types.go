@@ -97,6 +97,8 @@ type InitializeResult struct {
 type Property struct {
 	Type        string `json:"type"`
 	Description string `json:"description,omitempty"`
+	// Items 说明数组元素的类型。不写时，有的模型会传入对象数组。
+	Items *Property `json:"items,omitempty"`
 }
 
 // InputSchema is the JSON-Schema for a tool's arguments.

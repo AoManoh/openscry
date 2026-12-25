@@ -137,6 +137,7 @@ func WebSearchBatchTool(svc *search.Service) (Tool, ToolHandler) {
 				"queries": {
 					Type:        "array",
 					Description: "List of independent natural-language search queries (max 32).",
+					Items:       &Property{Type: "string"},
 				},
 				"platform":      {Type: "string", Description: "Optional shared platform focus applied to every query."},
 				"model":         {Type: "string", Description: "Optional shared per-call model override."},
@@ -156,8 +157,7 @@ func WebSearchBatchTool(svc *search.Service) (Tool, ToolHandler) {
 			Model:        stringArg(args, "model"),
 			ExtraSources: parseIntArg(args, "extra_sources", 0),
 		})
-		out, _ := json.Marshal(batchItemsResult(items))
-		return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: string(out)}}}, nil
+		return jsonResult(batchItemsResult(items))
 	}
 	return def, handler
 }
@@ -178,7 +178,7 @@ func SubmitSearchTaskTool(store *tasks.Store, svc *search.Service) (Tool, ToolHa
 			Properties: map[string]Property{
 				"kind":          {Type: "string", Description: "Task kind: 'web_search' or 'web_search_batch'."},
 				"query":         {Type: "string", Description: "Query for kind=web_search."},
-				"queries":       {Type: "array", Description: "Queries for kind=web_search_batch (max 32)."},
+				"queries":       {Type: "array", Description: "Queries for kind=web_search_batch (max 32).", Items: &Property{Type: "string"}},
 				"platform":      {Type: "string", Description: "Optional platform focus."},
 				"model":         {Type: "string", Description: "Optional per-call model override."},
 				"extra_sources": {Type: "integer", Description: "Extra reference sources from Tavily/Firecrawl (0 disables)."},
@@ -279,8 +279,8 @@ func ListSearchTasksTool(store *tasks.Store) (Tool, ToolHandler) {
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
-				"states": {Type: "array", Description: "Optional state filter (e.g. ['running','completed'])."},
-				"kinds":  {Type: "array", Description: "Optional kind filter (e.g. ['web_search'])."},
+				"states": {Type: "array", Description: "Optional state filter (e.g. ['running','completed']).", Items: &Property{Type: "string"}},
+				"kinds":  {Type: "array", Description: "Optional kind filter (e.g. ['web_search']).", Items: &Property{Type: "string"}},
 			},
 			AdditionalProperties: false,
 		},
@@ -297,13 +297,16 @@ func ListSearchTasksTool(store *tasks.Store) (Tool, ToolHandler) {
 	return def, handler
 }
 
-// jsonResult marshals v into a text ToolCallResult.
+// jsonResult marshals v into a text ToolCallResult. The text is read by a model,
+// not embedded in HTML, so <, > and & stay as they are.
 func jsonResult(v any) (*ToolCallResult, error) {
-	out, err := json.Marshal(v)
-	if err != nil {
+	var out strings.Builder
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		return nil, fmt.Errorf("marshal result: %w", err)
 	}
-	return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: string(out)}}}, nil
+	return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: strings.TrimSuffix(out.String(), "\n")}}}, nil
 }
 
 // taskParams collects the search params from the tool args into the map stored

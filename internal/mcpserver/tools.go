@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -260,10 +259,7 @@ func WebMapTool(svc *mapper.Service) (Tool, ToolHandler) {
 		if res.Warning != "" {
 			result["warning"] = res.Warning
 		}
-		out, _ := json.Marshal(result)
-		return &ToolCallResult{
-			Content: []ContentItem{{Type: "text", Text: string(out)}},
-		}, nil
+		return jsonResult(result)
 	}
 
 	return def, handler
@@ -346,13 +342,10 @@ func ResearchPlanTool(svc *planner.Service) (Tool, ToolHandler) {
 		}
 
 		// 与搜索结果一样暴露耗时，评测与调用方无需旁路计时
-		out, _ := json.Marshal(struct {
+		return jsonResult(struct {
 			*planner.Plan
 			ElapsedS float64 `json:"elapsed_s"`
 		}{plan, roundSeconds(time.Since(started))})
-		return &ToolCallResult{
-			Content: []ContentItem{{Type: "text", Text: string(out)}},
-		}, nil
 	}
 
 	return def, handler
