@@ -97,11 +97,19 @@ func (s *Service) firecrawlScrape(ctx context.Context, target string) (string, e
 		return "", err
 	}
 	// 目标网页返回 404、403 等状态时，Firecrawl 仍报告抓取成功，正文是错误页，不能当成网页内容。
-	if code := out.Data.Metadata.StatusCode; code >= 400 {
+	switch code := out.Data.Metadata.StatusCode; {
+	case code == http.StatusNotFound || code == http.StatusGone:
+		return "", &pageGoneError{status: code}
+	case code >= 400:
 		return "", fmt.Errorf("target page returned HTTP %d", code)
 	}
 	return out.Data.Markdown, nil
 }
+
+// pageGoneError 表示抓取服务读到了网页的回答，回答是网页不存在。
+type pageGoneError struct{ status int }
+
+func (e *pageGoneError) Error() string { return fmt.Sprintf("target page returned HTTP %d", e.status) }
 
 // basicHTTPFetch GETs the URL and renders it to bounded plain text. This is
 // the always-available last-resort tier; it follows redirects (default

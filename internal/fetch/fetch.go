@@ -4,11 +4,14 @@
 // is recorded so a total failure reports which tiers were tried — degradation
 // is always visible, never silent.
 //
-// Tier order mirrors the GrokSearch Python baseline:
-//  1. Tavily extract    (only if TAVILY_API_KEY configured)
-//  2. Firecrawl scrape  (only if FIRECRAWL_API_KEY configured)
+// Tier order:
+//  1. Firecrawl scrape  (only if FIRECRAWL_API_KEY configured), reads the live page
+//  2. Tavily extract    (only if TAVILY_API_KEY configured), may return an older copy
 //  3. Grok fetch        (grok2api /chat/completions + FetchPrompt)
 //  4. basic HTTP        (GET + HTML-to-text), last resort
+//
+// PDFs go to Tavily first: Firecrawl bills them per page and a PDF rarely
+// changes.
 //
 // Degradation policy (Strict): when Strict is false (the default, "full")
 // the chain runs to completion including the basic-HTTP last resort. When
@@ -24,11 +27,14 @@ package fetch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/AoManoh/openscry/internal/grok"
 	"github.com/AoManoh/openscry/internal/prompt"
@@ -90,7 +96,7 @@ func New(client *grok.Client, opt Options) *Service {
 type Result struct {
 	URL     string
 	Content string
-	Tier    string // which extractor produced the content: tavily|firecrawl|grok|http
+	Tier    string // which extractor produced the content: firecrawl|tavily|grok|http
 	Model   string // set only when Tier == "grok"
 	Warning string
 	// FetchedURL 包含 GitHub 地址改写或 HTTP 重定向后的最终地址。
@@ -196,25 +202,45 @@ func (s *Service) FetchWithTimeout(ctx context.Context, rawURL string, timeout t
 		return result, nil
 	}
 
-	// Tier 1: Tavily extract (opt-in via key).
-	if s.tavilyKey != "" {
-		content, err := s.tavilyExtract(extractorCtx, target)
-		if err == nil && strings.TrimSpace(content) != "" {
-			return success(&Result{Content: content, Tier: "tavily"})
-		}
-		record("tavily", err)
-		if opCtx.Err() != nil {
-			return nil, s.chainErr(target, trace, opCtx.Err())
-		}
+	// 抓取服务。Tavily 快，但可能返回几天前的副本，还会漏掉代码和标题，因此先用重新读取网页的 Firecrawl。
+	type extractor struct {
+		tier, key string
+		run       func(context.Context, string) (string, error)
 	}
-
-	// Tier 2: Firecrawl scrape (opt-in via key).
-	if s.firecrawlKey != "" {
-		content, err := s.firecrawlScrape(extractorCtx, target)
-		if err == nil && strings.TrimSpace(content) != "" {
-			return success(&Result{Content: content, Tier: "firecrawl"})
+	chain := []extractor{{"firecrawl", s.firecrawlKey, s.firecrawlScrape}, {"tavily", s.tavilyKey, s.tavilyExtract}}
+	pdf := isPDF(target)
+	if pdf {
+		chain[0], chain[1] = chain[1], chain[0]
+	}
+	var gone *pageGoneError
+	for i, e := range chain {
+		if e.key == "" {
+			continue
 		}
-		record("firecrawl", err)
+		tierCtx, cancelTier := reserveFor(extractorCtx, i+1 < len(chain) && chain[i+1].key != "")
+		content, err := e.run(tierCtx, target)
+		cancelTier()
+		if err == nil && strings.TrimSpace(content) != "" {
+			result := &Result{Tier: e.tier}
+			var removed int
+			result.Content, removed = stripSiteData(content)
+			var notes []string
+			switch {
+			case e.tier == "tavily" && gone != nil:
+				notes = append(notes, fmt.Sprintf("the page now returns HTTP %d; this is an older copy stored by Tavily", gone.status))
+			case e.tier == "tavily" && !pdf:
+				notes = append(notes, "Tavily may return an older or incomplete copy of the page; confirm recent changes, code and headings on the page itself")
+			}
+			if removed > 0 {
+				notes = append(notes, fmt.Sprintf("removed %d characters of embedded site data (JSON)", removed))
+			}
+			result.Warning = strings.Join(notes, "; ")
+			return success(result)
+		}
+		if g := (*pageGoneError)(nil); errors.As(err, &g) {
+			gone = g
+		}
+		record(e.tier, err)
 		if opCtx.Err() != nil {
 			return nil, s.chainErr(target, trace, opCtx.Err())
 		}
@@ -222,7 +248,8 @@ func (s *Service) FetchWithTimeout(ctx context.Context, rawURL string, timeout t
 
 	// Tier 3: Grok fetch via grok2api (FetchPrompt asks the model for the
 	// page's structured Markdown). Reuses the shared streaming primitive.
-	if s.client != nil {
+	// 网页已经不存在时不再调用：模型读不到它，却要付一次生成费用。
+	if s.client != nil && gone == nil {
 		content := ""
 		completion, err := s.client.CompleteDetailed(extractorCtx, s.model, prompt.FetchPrompt, prompt.FetchUserContent(target), s.tools)
 		if err == nil {
@@ -267,6 +294,48 @@ func (s *Service) FetchWithTimeout(ctx context.Context, rawURL string, timeout t
 	}
 
 	return nil, s.chainErr(target, trace, opCtx.Err())
+}
+
+// reserveFor 给后一级抓取服务留出 5 秒（时间不够时留三分之一），前一级卡住时后一级仍来得及返回。
+func reserveFor(ctx context.Context, next bool) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !next || !ok {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, deadline.Add(-min(5*time.Second, time.Until(deadline)/3)))
+}
+
+var siteDataLine = regexp.MustCompile(`^(?:\{|\\?\[\{?)"(?s:.*)[}\]]$`)
+
+func isPDF(target string) bool {
+	u, err := url.Parse(target)
+	return err == nil && strings.HasSuffix(strings.ToLower(u.Path), ".pdf")
+}
+
+// stripSiteData 去掉整行都是 JSON 的大段内容。一些文档站把导航和主题配置放在网页正文里，单行可达
+// 几十万字符，挤掉真正的正文。抓取服务会给其中的方括号等字符加上 Markdown 转义，解析不了，因此按键值对
+// 的数量判断。代码块里的 JSON 是正文；去掉后什么都不剩时，JSON 就是网页内容，原样返回。
+func stripSiteData(text string) (string, int) {
+	const minBlob = 5000
+	removed, fenced := 0, false
+	lines := strings.Split(text, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			fenced = !fenced
+		}
+		if !fenced && len(trimmed) >= minBlob && siteDataLine.MatchString(trimmed) && strings.Count(trimmed, `":`) >= 20 {
+			removed += utf8.RuneCountInString(trimmed)
+			continue
+		}
+		kept = append(kept, line)
+	}
+	rest := strings.Join(kept, "\n")
+	if removed == 0 || strings.TrimSpace(rest) == "" {
+		return text, 0
+	}
+	return rest, removed
 }
 
 // chainErr builds a visible, structured failure describing every tier tried.
