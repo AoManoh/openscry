@@ -43,8 +43,12 @@ const (
 // ErrNotFound 表示帖子或账号不存在，或不公开。
 var ErrNotFound = errors.New("not found (deleted, protected, or a wrong link)")
 
-// vxTwitter 找不到帖子时返回 200 和一个网页。
-var errNoJSON = errors.New("no JSON in the response")
+var (
+	// vxTwitter 找不到帖子时返回 200 和一个网页。
+	errNoJSON = errors.New("no JSON in the response")
+	// 接口改了格式、内容不完整或缺少帖子。属于接口故障，不能说成帖子不存在。
+	errUnexpected = errors.New("unexpected response")
+)
 
 // Media is one photo or video attached to a post. URL points at the file itself.
 type Media struct {
@@ -174,10 +178,10 @@ func (c *Client) Thread(ctx context.Context, id string) ([]Post, error) {
 		threadCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		err := c.get(threadCtx, c.fx+"/2/thread/"+id, &out)
 		cancel()
-		if err == nil && out.Status != nil {
+		if err == nil && out.Status != nil && out.Status.valid() {
 			posts := []Post{out.Status.post()}
 			for _, t := range out.Thread {
-				if t.ID != id {
+				if t.valid() && t.ID != id {
 					posts = append(posts, t.post())
 				}
 			}
@@ -200,16 +204,16 @@ func (c *Client) Post(ctx context.Context, id string) (*Post, error) {
 	var vxErr error
 	if c.vx != "" {
 		var t vxTweet
-		if vxErr = c.get(ctx, c.vx+"/i/status/"+id, &t); vxErr == nil && t.ID != "" {
+		if vxErr = c.get(ctx, c.vx+"/i/status/"+id, &t); vxErr == nil && t.valid() {
 			p := t.post()
 			return &p, nil
 		}
+		if vxErr == nil {
+			vxErr = errUnexpected
+		}
 	}
 	// 服务出故障时也可能返回 404，两家都没有才算不存在。
-	absent := func(enabled bool, err error) bool {
-		return !enabled || errors.Is(err, ErrNotFound) || errors.Is(err, errNoJSON)
-	}
-	if absent(c.fx != "", fxErr) && absent(c.vx != "", vxErr) {
+	if (c.fx == "" || errors.Is(fxErr, ErrNotFound)) && (c.vx == "" || errors.Is(vxErr, ErrNotFound) || errors.Is(vxErr, errNoJSON)) {
 		return nil, ErrNotFound
 	}
 	return nil, joinErrors(fxErr, vxErr)
@@ -228,8 +232,8 @@ func (c *Client) fxPost(ctx context.Context, id string) (*Post, error) {
 	if err := c.get(ctx, c.fx+"/2/status/"+id, &out); err != nil {
 		return nil, err
 	}
-	if out.Status == nil {
-		return nil, ErrNotFound
+	if out.Status == nil || !out.Status.valid() {
+		return nil, errUnexpected
 	}
 	p := out.Status.post()
 	return &p, nil
@@ -325,7 +329,7 @@ func (c *Client) Timeline(ctx context.Context, t Target) (*Timeline, error) {
 			}
 			fxErr = c.get(ctx, c.fx+"/2/profile/"+t.Handle+list, &out)
 			for _, s := range out.Results {
-				if p := s.post(); wanted(p) {
+				if p := s.post(); s.valid() && wanted(p) {
 					fxPosts = append(fxPosts, p)
 				}
 			}
@@ -340,7 +344,7 @@ func (c *Client) Timeline(ctx context.Context, t Target) (*Timeline, error) {
 				return
 			}
 			for _, tweet := range profile.Tweets {
-				if p := tweet.post(); wanted(p) {
+				if p := tweet.post(); tweet.valid() && wanted(p) {
 					vxPosts = append(vxPosts, p)
 				}
 			}
@@ -448,8 +452,12 @@ func (c *Client) get(ctx context.Context, address string, out any) error {
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(out); err != nil {
+	err = json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(out)
+	if syntax := (*json.SyntaxError)(nil); errors.As(err, &syntax) {
 		return errNoJSON
+	}
+	if err != nil {
+		return errUnexpected
 	}
 	return nil
 }
@@ -549,6 +557,9 @@ func (a *fxArticle) attach(p *Post) {
 	}
 }
 
+// valid 判断接口是否真的给出了一条帖子。缺编号或作者的内容不能展示，也不能盖住另一个接口的结果。
+func (s *fxStatus) valid() bool { return s.ID != "" && s.Author.ScreenName != "" }
+
 func (s *fxStatus) post() Post {
 	p := newPost(s.ID, s.Author.ScreenName, s.CreatedTimestamp)
 	p.Name, p.Text, p.Repost = s.Author.Name, s.Text, s.RepostedBy != nil
@@ -596,6 +607,8 @@ type vxTweet struct {
 		Millis int64 `json:"duration_millis"`
 	} `json:"media_extended"`
 }
+
+func (t *vxTweet) valid() bool { return t.ID != "" && t.ScreenName != "" }
 
 func (t *vxTweet) post() Post {
 	p := newPost(t.ID, t.ScreenName, t.Epoch)
