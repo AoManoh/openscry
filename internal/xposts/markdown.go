@@ -34,7 +34,7 @@ func Markdown(posts []Post, full bool) string {
 			if n := len([]rune(a.Text)); full || n <= previewChars {
 				b.WriteString(a.Text + "\n\n")
 			} else {
-				fmt.Fprintf(&b, "%s\n\n(%d characters; fetch the post address above for the whole article)\n\n", oneLine(a.Text, previewChars), n)
+				fmt.Fprintf(&b, "%s\n\n(%d characters; fetch the post address above for the whole article)\n\n", Excerpt(a.Text, previewChars), n)
 			}
 		}
 		for _, l := range p.Links {
@@ -48,7 +48,7 @@ func Markdown(posts []Post, full bool) string {
 			if q.Article != nil {
 				text = "article “" + q.Article.Title + "”"
 			}
-			fmt.Fprintf(&b, "- quotes @%s (%s, %s): %s\n", q.Author, q.PostedAt.Format(TimeFormat), q.URL, oneLine(text, previewChars))
+			fmt.Fprintf(&b, "- quotes @%s (%s, %s): %s\n", q.Author, q.PostedAt.Format(TimeFormat), q.URL, Excerpt(text, previewChars))
 			for _, m := range q.Media {
 				b.WriteString("  - " + m.String() + "\n")
 			}
@@ -86,7 +86,8 @@ func (p Post) Engagement() string {
 	return s
 }
 
-func oneLine(text string, limit int) string {
+// Excerpt puts text on one line and cuts it to limit characters.
+func Excerpt(text string, limit int) string {
 	r := []rune(strings.Join(strings.Fields(text), " "))
 	if len(r) > limit {
 		return string(r[:limit]) + "…"

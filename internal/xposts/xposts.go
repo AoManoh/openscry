@@ -100,7 +100,7 @@ var (
 	hostPattern    = regexp.MustCompile(`^(?:www\.|mobile\.|m\.)?(?:x|twitter)\.com$`)
 	statusPath     = regexp.MustCompile(`^/(\w{1,20})(?:/web)?/status(?:es)?/(\d{1,20})(?:/.*)?$`)
 	profilePath    = regexp.MustCompile(`^/(\w{1,20})(/media|/with_replies)?/?$`)
-	statusLink     = regexp.MustCompile(`(?i)https?://(?:www\.|mobile\.|m\.)?(?:x|twitter)\.com/(\w{1,20})(?:/web)?/status(?:es)?/(\d{5,20})`)
+	statusLink     = regexp.MustCompile(`(?i)https?://(?:www\.|mobile\.|m\.)?(?:x|twitter)\.com/(\w{1,20})(?:/web)?/status(?:es)?/(\d{1,20})`)
 	repostText     = regexp.MustCompile(`^RT @(\w{1,20}): `)
 	reservedHandle = map[string]bool{"home": true, "explore": true, "search": true, "i": true, "settings": true, "messages": true, "notifications": true, "compose": true, "hashtag": true, "intent": true, "share": true, "login": true, "signup": true, "tos": true, "privacy": true, "jobs": true, "about": true}
 )

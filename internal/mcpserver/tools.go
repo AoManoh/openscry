@@ -24,7 +24,7 @@ func WebSearchTool(svc *search.Service) (Tool, ToolHandler) {
 			"silently switching to a different one. An incomplete stream fails without partial text. " +
 			"Check evidence and warnings: cited does not confirm page contents or support for each claim. " +
 			"X (Twitter) posts in the answer are checked and listed with their exact time, links and direct " +
-			"photo and video URLs; entries marked PROBLEM are wrong, removed or out of range. " +
+			"photo and video URLs; entries marked PROBLEM are removed, out of range, or by another author than the link says. " +
 			"To read a known page, or one X account's latest posts, use web_fetch: it is faster.",
 		InputSchema: InputSchema{
 			Type: "object",
