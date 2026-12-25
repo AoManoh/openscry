@@ -20,6 +20,7 @@ import (
 	"net/http/httptrace"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -43,6 +44,9 @@ type Client struct {
 	// batchSem 让批量和后台请求最多占用 maxConcurrent-1 个名额，始终给单次查询留一个。
 	// 上限为 1 时无法预留，保持为 nil。
 	batchSem chan struct{}
+
+	// mustThink 记录拒绝 NoReasoning 的模型，避免每次都先被拒绝一次。
+	mustThink sync.Map
 }
 
 // NewClient constructs a Client with no upstream-concurrency limit. baseURL
@@ -117,6 +121,8 @@ type chatRequest struct {
 	// 未声明时请求形态与历史版本逐字节一致。
 	Tools      []hostedTool `json:"tools,omitempty"`
 	ToolChoice string       `json:"tool_choice,omitempty"`
+	// ReasoningEffort 见 NoReasoning。不设置时由上游决定。
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // Option 调整单次请求，不传时请求形状不变。
@@ -132,6 +138,14 @@ func XSearchFrom(day time.Time) Option {
 			}
 		}
 	}
+}
+
+const noReasoning = "none"
+
+// NoReasoning 让模型不经思考直接执行，用于照抄检索结果这类任务。grok-4.3 默认会先思考，还会改写检索式、
+// 多搜几次；关闭后一次 X 检索从 10 秒左右降到 3 秒，结果相同。只有部分模型支持，见 CompleteDetailed。
+func NoReasoning() Option {
+	return func(r *chatRequest) { r.ReasoningEffort = noReasoning }
 }
 
 type streamChunk struct {
@@ -233,7 +247,9 @@ func (c *Client) CompleteWithTools(ctx context.Context, model, systemPrompt, use
 
 // CompleteDetailed 是 CompleteWithTools 的完整版本：除正文外返回服务端工具
 // 调用计数、url_citation 注解与流完整性判定。搜索、抓取和规划分别按 State 处理异常。
-func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, userContent string, tools []string, opts ...Option) (_ *Completion, retErr error) {
+//
+// 不支持关闭思考的模型会以 400 拒绝请求。这时还没有开始生成，去掉该参数再发一次不会重复计费。
+func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, userContent string, tools []string, opts ...Option) (*Completion, error) {
 	if _, ok := ctx.Deadline(); !ok && c.timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.timeout)
@@ -259,6 +275,21 @@ func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, user
 	for _, opt := range opts {
 		opt(&body)
 	}
+	if _, ok := c.mustThink.Load(model); ok && body.ReasoningEffort == noReasoning {
+		body.ReasoningEffort = ""
+	}
+	res, err := c.complete(ctx, body)
+	if ge, ok := AsError(err); ok && ge.Status == http.StatusBadRequest && body.ReasoningEffort == noReasoning {
+		body.ReasoningEffort = ""
+		if res, err = c.complete(ctx, body); err == nil {
+			c.mustThink.Store(model, true)
+		}
+	}
+	return res, err
+}
+
+// complete 发出一次请求并读完响应。
+func (c *Client) complete(ctx context.Context, body chatRequest) (_ *Completion, retErr error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, &Error{Code: CodeDecode, Message: fmt.Sprintf("marshal request: %v", err)}
@@ -320,7 +351,7 @@ func (c *Client) CompleteDetailed(ctx context.Context, model, systemPrompt, user
 	res.Content = strings.TrimSpace(res.Content)
 	if res.Content == "" {
 		// 空答案也是一次已经计费的生成，再发一次要重新付费，由调用方决定。
-		return nil, &Error{Code: CodeEmpty, Message: "upstream returned empty content"}
+		return nil, &Error{Code: CodeEmpty, Message: "upstream returned empty content", CostUSD: res.CostUSD}
 	}
 	return res, nil
 }

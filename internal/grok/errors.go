@@ -55,6 +55,8 @@ type Error struct {
 	Retryable bool // whether sending the same generation again is safe (see classifyTransportError / classifyStatusError)
 	// Sent 表示请求可能已经到达上游。生成按次计费，调用方据此判断再问一次会不会重复付费。
 	Sent bool
+	// CostUSD 是上游报告的费用。空答案也是一次已经计费的生成。
+	CostUSD float64
 	// RequestID 是随请求发出的 X-Request-ID，用于在网关的请求记录里找到同一次调用。
 	RequestID string
 	// RetryAfter carries the upstream's Retry-After hint (parsed from the
