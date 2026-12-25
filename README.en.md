@@ -10,8 +10,8 @@ openscry is the Go rewrite of the Python `GrokSearch` MCP server. It consumes `g
 
 | CLI                 | MCP Tool             | Description                                                                     |
 | ------------------- | -------------------- | ------------------------------------------------------------------------------- |
-| `openscry search` | `web_search`       | Deep web search via grok2api (optional extra_sources enrichment)                |
-| `openscry fetch`  | `web_fetch`        | URL content extraction (Tavily/Firecrawl/Grok/HTTP multi-tier fallback)         |
+| `openscry search` | `web_search`       | Deep web search via grok2api, with a time range and checked X posts             |
+| `openscry fetch`  | `web_fetch`        | Page content; an X account's latest posts or one post, with photo and video URLs |
 | `openscry map`    | `web_map`          | Site structure discovery (Tavily /map or HTTP BFS crawl)                        |
 | `openscry plan`   | `research_plan`    | Offline research plan generation (model-driven structured JSON)                 |
 | —                  | `web_search_batch` | Concurrent batch search (multi-query, per-item failure isolation, capped at 32) |
@@ -32,7 +32,10 @@ Async task storage semantics: tasks live in process memory only, bounded to 256;
 - **Completion and retrieval are distinct.** `web_search` and the CLI report the requested model, hosted tool usage and elapsed time. `cited` requires a positive tool count and citations in the answer or annotations. A response that only repeats input URLs without citation annotations remains `unverified`. For models listed in `GROK_PREFETCH_MODELS`, `cited` means that the answer cites results openscry retrieved for it. `cited` does not prove that the model read every page or that the pages support every claim. `extra_sources` adds a separate list of reading suggestions.
 - **Batch and background results.** `completion_state` describes the stream and `evidence_status` describes retrieval evidence. `server_tool_calls` is `null` when unreported and `0` for a reported zero. `search_mode` is `native` if the request declared hosted tools, `prefetch` if openscry retrieved results first and the model answered from them, and `undeclared` otherwise. `cited_sources_count` and `supplemental_sources_count` count citations and suggestions respectively; suggestions retain their provider in `origin`. `model` names the requested model. `duration_ms` and `elapsed_s` report elapsed time.
 - **Failures carry fields a program can check.** When an upstream call fails, the result also contains `code`, `status`, `retryable` (whether sending it again is safe), `sent` (whether the request left; if so it may have been billed), `retry_after_ms` and `request_id`. Fields without a value are omitted. A single call puts them in `structuredContent`; batch items and background tasks put them in `structured_error`. `request_id` is also sent upstream as `X-Request-ID`, so the matching request record can be found.
-- **Fetch and planning.** `web_fetch` shows warnings before the body; the CLI writes them to stderr. Grok output is model-generated and must be checked against the page before quoting. Warnings name any earlier failed tiers. `GROK_FETCH_FALLBACK=strict` disables basic HTTP, not Grok. Basic HTTP text is low-fidelity; partial responses and results exceeding the 4 MiB input or 12,000-character body limit are marked as previews. `fetched=` shows the final address after a GitHub blob/raw rewrite to raw.githubusercontent.com or an HTTP redirect. `research_plan` rejects incomplete JSON.
+- **Timeliness.** `recency` (`--recency` in the CLI) limits results by publication time, such as `24h` or `7d`. openscry works out the dates, so the caller does not need to know today's date. X posts are filtered by the upstream, which requires `x_search` to be enabled; `extra_sources` results are filtered by Tavily and Firecrawl; pages the model finds by itself have no such filter and rely on the model following the instruction.
+- **X posts.** `web_fetch` on `https://x.com/<handle>` returns the account's latest posts, `https://x.com/<handle>/media` only those with photos or videos, `/with_replies` also its replies to others, and a post address returns the post and the rest of its author's thread. Each post comes with its time, outbound links, and the direct addresses of its photos and videos. `web_search` checks every X post its answer mentions and lists them with time, engagement and resources; a post that does not exist, belongs to another author or is out of range is marked `PROBLEM`. The data comes from the public FxTwitter and vxTwitter APIs, without a login or key; openscry sends them only the handle or post ID, and protected accounts cannot be read. An account's post list is refreshed every 30 minutes and the result states when; if the services cannot provide a recent list, the newest 10 posts are looked up with Grok's X search. That step is billed, about $0.05 when measured, and requires `x_search`; without it the older list is returned with a warning. Post times are derived from the post ID and do not depend on these services.
+- **Fetching.** Firecrawl, Tavily, Grok and basic HTTP are tried in that order. Firecrawl reads the live page; Tavily is faster but may return a copy several days old or miss code and headings, so its results carry a warning. `.pdf` addresses go to Tavily first because Firecrawl bills PDFs per page. Once Firecrawl confirms that a page does not exist, the billed model is not asked. MCP returns the first 30,000 characters by default; read on with `offset`, or raise `max_chars` up to 200,000. The CLI returns the whole page. Lines of JSON site configuration that documentation sites leave in the page body are removed, and a warning states how many characters.
+- **Fetch warnings and planning.** `web_fetch` shows warnings before the body; the CLI writes them to stderr. Grok output is model-generated and must be checked against the page before quoting. Warnings name any earlier failed tiers. `GROK_FETCH_FALLBACK=strict` disables basic HTTP, not Grok. Basic HTTP text is low-fidelity; partial responses and results exceeding the 4 MiB input or 12,000-character body limit are marked as previews. `fetched=` shows the final address after a GitHub blob/raw rewrite to raw.githubusercontent.com or an HTTP redirect. `research_plan` rejects incomplete JSON.
 - **Search tools are declared on the request.** Every search declares hosted search tools in the request `tools` array (default `web_search`, optionally `x_search`) instead of relying on upstream "implicit search"; grok2api v3's Console route only runs tools the client declares. `GROK_SEARCH_TOOLS=none` disables it.
 - **One code path.** CLI and MCP adapter share the same core packages.
 - **Stops sending while the upstream is failing.** After 5 consecutive timeouts, connection failures, rate limits, 5xx responses or broken streams, searches pause for 30 seconds before probing for recovery. User cancellations, wrong model names and local queueing timeouts do not count. Each operation has its own timeout: search takes `GROK_REQUEST_TIMEOUT` (default 120s), fetch 30s, map 90s.
@@ -65,7 +68,9 @@ export GROK_MCP_TOOLS=core            # core|all, advertised MCP tool surface
 export GROK_HTTP_ADDR=                # when set, mcp serves over HTTP (e.g. 127.0.0.1:8080)
 export GROK_HTTP_API_KEY=             # required auth key for the HTTP transport
 export TAVILY_API_KEY=                # enables Tavily tiers in fetch/map
-export FIRECRAWL_API_KEY=             # enables Firecrawl tier in fetch
+export FIRECRAWL_API_KEY=             # enables Firecrawl tier in fetch; without it, fetched pages may be older copies
+export FXTWITTER_API_URL=             # public X post data; defaults to the public service, accepts a self-hosted address, none turns it off
+export VXTWITTER_API_URL=             # same; the two complement each other
 export GROK_DEBUG=false               # true enables Debug-level stderr logging in openscry mcp
 ```
 
@@ -86,7 +91,9 @@ About `GROK_SEARCH_TOOLS`: the default `web_search` works on both the Console an
 ```sh
 ./openscry search "How does Go's GC work?"
 ./openscry search --model grok-4.3-console --platform GitHub "best Go MCP SDK"
+./openscry search --platform X --recency 24h "notable robotics news"
 ./openscry fetch https://go.dev/doc/effective_go
+./openscry fetch https://x.com/golang          # the account's latest posts
 ./openscry map --depth 2 --limit 20 https://pkg.go.dev/std
 ./openscry plan "Compare Go and Rust memory management"
 
@@ -95,19 +102,19 @@ About `GROK_SEARCH_TOOLS`: the default `web_search` works on both the Console an
 ./openscry mcp --tools all              # expose all 10 tools (incl. async task family)
 ./openscry mcp --http 127.0.0.1:8080    # serve over HTTP JSON-RPC (requires GROK_HTTP_API_KEY)
 
-./openscry version   # prints the version from build info: release tag (v0.3.1), local pseudo-version or devel
+./openscry version   # prints the version from build info: release tag (v0.4.0), local pseudo-version or devel
 ```
 
 ## IDE MCP configuration
 
-Add openscry under `mcpServers` in your `mcp_config.json`. **Online mode is recommended** — no local build needed, `go run` pulls the source from GitHub and compiles it automatically. Pin a release tag (such as `@v0.3.1`) rather than `@main`; to upgrade, change the tag and restart the session (see [CHANGELOG.md](CHANGELOG.md)):
+Add openscry under `mcpServers` in your `mcp_config.json`. **Online mode is recommended** — no local build needed, `go run` pulls the source from GitHub and compiles it automatically. Pin a release tag (such as `@v0.4.0`) rather than `@main`; to upgrade, change the tag and restart the session (see [CHANGELOG.md](CHANGELOG.md)):
 
 ```json
 {
   "mcpServers": {
     "openscry-mcp": {
       "command": "go",
-      "args": ["run", "github.com/AoManoh/openscry/cmd/openscry@v0.3.1", "mcp", "--tools", "all"],
+      "args": ["run", "github.com/AoManoh/openscry/cmd/openscry@v0.4.0", "mcp", "--tools", "all"],
       "env": {
         "GROK_API_URL": "https://your-host/v1",
         "GROK_API_KEY": "your-key",
@@ -156,7 +163,8 @@ internal/grok/         grok2api OpenAI-compatible streaming client + typed error
 internal/search/       search core + batch (resilience layer: breaker + retry + timeout)
 internal/sources/      source extraction + normalization (multi-strategy, dedup merge)
 internal/refsource/    extra_sources reference enrichment (Tavily/Firecrawl /search)
-internal/fetch/        web_fetch multi-tier fallback chain (Tavily/Firecrawl/Grok/HTTP)
+internal/fetch/        web_fetch multi-tier fallback chain (Firecrawl/Tavily/Grok/HTTP)
+internal/xposts/       public X post reader (FxTwitter/vxTwitter)
 internal/mapper/       web_map site structure discovery (Tavily /map + HTTP BFS crawl)
 internal/planner/      research_plan generator (model-driven structured JSON output)
 internal/prompt/       system prompts

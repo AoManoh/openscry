@@ -2,6 +2,41 @@
 
 本文件面向 openscry 的使用者，记录每个发布版本可感知的变化。版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)，日期为 tag 推送日。
 
+## [0.4.0] - 2026-12-25
+
+提高内容的时效性和资源的准确性：抓取优先读取网页当前内容，可以直接读取 X 账号的最新帖子，搜索可以限定时间范围。已有配置可以直接使用。
+
+### 新增
+
+- **读取 X 帖子。** `web_fetch` 打开 `https://x.com/<账号>` 返回最新帖子，`https://x.com/<账号>/media` 只返回带图片或视频的，帖子地址返回该帖和作者的后续串帖，X 长文返回全文。每条带发布时间、外部链接、图片和视频文件的直接地址。不需要密钥。账号的帖子列表来自免费接口，每 30 分钟更新一次；接口给不出近期的列表时，改用 Grok 的 X 检索查找最新 10 条，这一步计费，实测约 0.05 美元，并在警告中说明。
+- **限定时间范围。** `web_search`、`web_search_batch` 和后台搜索新增 `recency` 参数，CLI 新增 `--recency`，如 `24h`、`7d`。X 帖子由上游按日期过滤，需要在 `GROK_SEARCH_TOOLS` 中启用 `x_search`；`extra_sources` 的结果由 Tavily、Firecrawl 按日期过滤；模型自己检索的网页由模型按要求取舍。
+- **核对回答中的 X 帖子。** 模型有时会把一条帖子的内容配上另一条的编号。搜索结果现在单独列出回答提到的每条帖子，附发布时间、互动量、链接和图片、视频地址；不存在、作者不符或超出时间范围的标为 `PROBLEM`。批量和后台结果中的字段是 `x_posts`。
+- **分段返回长网页。** MCP 的 `web_fetch` 单次默认返回 30,000 个字符，用 `offset` 续读，`max_chars` 最大 200,000。此前没有上限，个别文档页会返回上百万字符。CLI 仍返回全文。
+- 配置项 `FXTWITTER_API_URL`、`VXTWITTER_API_URL`：读取 X 帖子的两个公开接口，可以换成自建地址，设为 `none` 时停用。openscry 只把账号名或帖子编号发给它们。
+
+### 变更
+
+- **抓取先用 Firecrawl，再用 Tavily。** Tavily 可能返回几天前的副本，也可能漏掉代码和标题，此前没有提示。现在只在 Firecrawl 不可用时使用它，并给出警告。每次抓取通常从约 1 秒变为 2 到 6 秒，每页使用 1 点 Firecrawl 额度。只配置了 Tavily 时仍可使用，结果会带警告。`.pdf` 地址仍先用 Tavily。
+- **搜索 X 上的消息时按重要性取舍。** 提示词要求先找互动量高的帖子和当事方的原帖，不再罗列刚发出、没有人关注的帖子。
+
+### 修复
+
+- 更正 v0.3.1 的说明：“抓取的是网页当前内容”只对 Firecrawl 成立，当时多数抓取由 Tavily 返回，可能是旧内容。
+- Firecrawl 确认网页不存在后，不再为它调用一次计费的模型。
+- 去掉文档站混在正文里的整行 JSON 配置，并在警告中写明字符数。
+- `web_map` 只返回站内网页，不再混入社交账号等站外链接。
+- `web_search_batch` 的 `queries` 声明元素为字符串，避免调用方传入对象而报错。
+- JSON 结果中的 `&`、`<`、`>` 不再写成 `\u0026` 等形式，其中的网址可以直接使用。
+- 模型用 `[web:0]` 编号的来源列表不再与整理后的列表重复出现。
+
+### 升级方法
+
+```bash
+go install github.com/AoManoh/openscry/cmd/openscry@v0.4.0
+```
+
+MCP 配置把版本号改为 `@v0.4.0` 后重启会话；`openscry version` 应输出 `openscry v0.4.0`。
+
 ## [0.3.1] - 2026-12-25
 
 修复 Firecrawl 接口失效、错误页被当成网页内容，以及 HTTP/2 上游重置请求时可能反复发送生成的问题。不改接口，也不新增配置，可以直接升级。
@@ -151,6 +186,7 @@ go install github.com/AoManoh/openscry/cmd/openscry@v0.2.0
 
 MCP 配置以 `go run` 在线启动的，把 `args` 中的 `github.com/AoManoh/openscry/cmd/openscry@main`（或 `@v0.2.0-sN`）改为 `@v0.2.0` 后重启会话。升级后用 `openscry version` 确认输出 `openscry v0.2.0`。
 
+[0.4.0]: https://github.com/AoManoh/openscry/releases/tag/v0.4.0
 [0.3.1]: https://github.com/AoManoh/openscry/releases/tag/v0.3.1
 [0.3.0]: https://github.com/AoManoh/openscry/releases/tag/v0.3.0
 [0.2.2]: https://github.com/AoManoh/openscry/releases/tag/v0.2.2
