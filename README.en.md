@@ -28,7 +28,7 @@ Async task storage semantics: tasks live in process memory only, bounded to 256;
 
 - **Model is user-supplied, never defaulted.** `GROK_MODEL` is required. An unavailable model fails explicitly (exit 1 / MCP `isError=true`), never silently switches.
 - **Search requires a complete answer.** The upstream must send both a normal `finish_reason` (`stop` or `end_turn`) and `[DONE]`. Missing markers, truncation, filtering, stream errors and malformed data frames fail the search without returning partial text. When upgrading from v0.2.2, check the CLI exit code, MCP `isError`, batch item `status=error` or individual task `state=failed`. Other batch items are independent.
-- **A generation is never sent twice.** Generations are billed per request. Once the upstream has received a request, a timeout, a dropped connection, any other 5xx or an empty answer is returned as an error and not repeated. A request is retried, up to 3 attempts, only when the upstream certainly did not process it: either it never left (such as a refused connection), or the upstream answered 429 or 503 with `Retry-After`, meaning that it refused the request and named a time to retry (for example when grok2api v3 has reached its concurrency limit, has no available account, or is rate limited). openscry then waits as asked. If that wait exceeds 60 seconds or the time left, the error is returned at once.
+- **A generation is never sent twice.** Generations are billed per request. Once the upstream has received a request, a timeout, a dropped connection, any other 5xx or an empty answer is returned as an error and not repeated. A request is retried, up to 3 attempts, only when the upstream certainly did not process it: it never left (such as a refused connection), the upstream declared over HTTP/2 that it had not accepted it (`REFUSED_STREAM` or `GOAWAY`), or the upstream answered 429 or 503 with `Retry-After`, meaning that it refused the request and named a time to retry (for example when grok2api v3 has reached its concurrency limit, has no available account, or is rate limited). openscry then waits as asked. If that wait exceeds 60 seconds or the time left, the error is returned at once.
 - **Completion and retrieval are distinct.** `web_search` and the CLI report the requested model, hosted tool usage and elapsed time. `cited` requires a positive tool count and citations in the answer or annotations. A response that only repeats input URLs without citation annotations remains `unverified`. For models listed in `GROK_PREFETCH_MODELS`, `cited` means that the answer cites results openscry retrieved for it. `cited` does not prove that the model read every page or that the pages support every claim. `extra_sources` adds a separate list of reading suggestions.
 - **Batch and background results.** `completion_state` describes the stream and `evidence_status` describes retrieval evidence. `server_tool_calls` is `null` when unreported and `0` for a reported zero. `search_mode` is `native` if the request declared hosted tools, `prefetch` if openscry retrieved results first and the model answered from them, and `undeclared` otherwise. `cited_sources_count` and `supplemental_sources_count` count citations and suggestions respectively; suggestions retain their provider in `origin`. `model` names the requested model. `duration_ms` and `elapsed_s` report elapsed time.
 - **Failures carry fields a program can check.** When an upstream call fails, the result also contains `code`, `status`, `retryable` (whether sending it again is safe), `sent` (whether the request left; if so it may have been billed), `retry_after_ms` and `request_id`. Fields without a value are omitted. A single call puts them in `structuredContent`; batch items and background tasks put them in `structured_error`. `request_id` is also sent upstream as `X-Request-ID`, so the matching request record can be found.
@@ -95,19 +95,19 @@ About `GROK_SEARCH_TOOLS`: the default `web_search` works on both the Console an
 ./openscry mcp --tools all              # expose all 10 tools (incl. async task family)
 ./openscry mcp --http 127.0.0.1:8080    # serve over HTTP JSON-RPC (requires GROK_HTTP_API_KEY)
 
-./openscry version   # prints the version from build info: release tag (v0.3.0), local pseudo-version or devel
+./openscry version   # prints the version from build info: release tag (v0.3.1), local pseudo-version or devel
 ```
 
 ## IDE MCP configuration
 
-Add openscry under `mcpServers` in your `mcp_config.json`. **Online mode is recommended** — no local build needed, `go run` pulls the source from GitHub and compiles it automatically. Pin a release tag (such as `@v0.3.0`) rather than `@main`; to upgrade, change the tag and restart the session (see [CHANGELOG.md](CHANGELOG.md)):
+Add openscry under `mcpServers` in your `mcp_config.json`. **Online mode is recommended** — no local build needed, `go run` pulls the source from GitHub and compiles it automatically. Pin a release tag (such as `@v0.3.1`) rather than `@main`; to upgrade, change the tag and restart the session (see [CHANGELOG.md](CHANGELOG.md)):
 
 ```json
 {
   "mcpServers": {
     "openscry-mcp": {
       "command": "go",
-      "args": ["run", "github.com/AoManoh/openscry/cmd/openscry@v0.3.0", "mcp", "--tools", "all"],
+      "args": ["run", "github.com/AoManoh/openscry/cmd/openscry@v0.3.1", "mcp", "--tools", "all"],
       "env": {
         "GROK_API_URL": "https://your-host/v1",
         "GROK_API_KEY": "your-key",

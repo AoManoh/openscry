@@ -28,7 +28,7 @@ MCP 工具面通过 `--tools` 分级：
 
 - **模型由用户指定，绝不默认。** `GROK_MODEL` 必填；不可用的模型显式失败（exit 1 / MCP `isError=true`），绝不静默切换到其他模型。
 - **搜索只返回完整答案。** 上游必须同时发送正常的 `finish_reason`（`stop` 或 `end_turn`）和 `[DONE]`。缺少任一标记、截断、过滤、流内报错或数据帧损坏时，搜索失败，不返回部分正文。与 v0.2.2 不同，调用方应检查 CLI 退出码、MCP `isError`、批量子项 `status=error` 或后台单项任务 `state=failed`。同一批次的其他搜索不受影响。
-- **生成请求不重复发送。** 生成按次计费。上游收到请求后，如果超时、断线、返回其他 5xx 或空答案，openscry 不再发第二次，直接返回错误。只有确定上游没有处理请求时才重试，最多发送 3 次：一是请求没有发出，例如连接被拒；二是上游返回 429 或 503 并带 `Retry-After`，表示它拒绝了这次请求并给出重试时间（例如 grok2api v3 并发已满、没有可用账号或被限流时），openscry 按要求等待后重试。等待时间超过 60 秒或超过剩余时间时直接返回错误。
+- **生成请求不重复发送。** 生成按次计费。上游收到请求后，如果超时、断线、返回其他 5xx 或空答案，openscry 不再发第二次，直接返回错误。只有确定上游没有处理请求时才重试，最多发送 3 次：一是请求没有发出，例如连接被拒；二是上游在 HTTP/2 连接上声明没有受理（`REFUSED_STREAM` 或 `GOAWAY`）；三是上游返回 429 或 503 并带 `Retry-After`，表示它拒绝了这次请求并给出重试时间（例如 grok2api v3 并发已满、没有可用账号或被限流时），openscry 按要求等待后重试。等待时间超过 60 秒或超过剩余时间时直接返回错误。
 - **区分完整回答与检索证据。** `web_search` 和 CLI 报告请求模型、工具次数和耗时。`cited` 表示上游报告了正数次工具调用，且回答或注解中有引用；若仅复述输入网址且没有上游引用注解，仍标为 `unverified`。对 `GROK_PREFETCH_MODELS` 中的模型，`cited` 表示回答引用了 openscry 交给它的检索结果。`cited` 不证明模型读过每个页面，也不证明网页支持每个结论。`extra_sources` 只提供单独列出的补充阅读材料。
 - **批量与后台结果。** `completion_state` 表示流是否完整，`evidence_status` 表示检索证据。`server_tool_calls` 未报告时为 `null`，明确未调用时为 `0`。`search_mode` 为 `native` 表示请求声明了托管工具，`undeclared` 表示没有声明，`prefetch` 表示 openscry 先检索、再让模型根据结果作答。`cited_sources_count` 和 `supplemental_sources_count` 分别统计引用与补充来源，后者保留 `origin` 提供方。`model` 是请求模型，`duration_ms` 和 `elapsed_s` 表示本次耗时。
 - **失败原因可供程序判断。** 上游调用失败时，除文字外还给出 `code`、`status`、`retryable`（再发一次是否安全）、`sent`（请求是否已经发出，已发出的可能已计费）、`retry_after_ms` 和 `request_id`，没有取得的信息不输出。单次调用在 `structuredContent`，批量子项和后台任务在 `structured_error`。`request_id` 同时以 `X-Request-ID` 发给上游，可用来查找对应的请求记录。
@@ -95,19 +95,19 @@ HTTP 传输的限制：请求正文上限 4 MiB，超过返回 `413`；读完一
 ./openscry mcp --tools all              # 暴露全部 10 个工具（含异步任务族）
 ./openscry mcp --http 127.0.0.1:8080    # 走 HTTP JSON-RPC（需 GROK_HTTP_API_KEY）
 
-./openscry version   # 输出 build 信息中的版本：发布 tag（v0.3.0）、本地构建伪版本或 devel
+./openscry version   # 输出 build 信息中的版本：发布 tag（v0.3.1）、本地构建伪版本或 devel
 ```
 
 ## 在 IDE中配置 MCP
 
-在 `mcp_config.json` 的 `mcpServers` 中加入 openscry。**推荐在线方式**——无需本地构建，`go run` 会自动从 GitHub 拉取源码并编译；固定到发布 tag（如 `@v0.3.0`）而不是 `@main`，升级时改 tag 后重启会话即可（版本记录见 [CHANGELOG.md](CHANGELOG.md)）：
+在 `mcp_config.json` 的 `mcpServers` 中加入 openscry。**推荐在线方式**——无需本地构建，`go run` 会自动从 GitHub 拉取源码并编译；固定到发布 tag（如 `@v0.3.1`）而不是 `@main`，升级时改 tag 后重启会话即可（版本记录见 [CHANGELOG.md](CHANGELOG.md)）：
 
 ```json
 {
   "mcpServers": {
     "openscry-mcp": {
       "command": "go",
-      "args": ["run", "github.com/AoManoh/openscry/cmd/openscry@v0.3.0", "mcp", "--tools", "all"],
+      "args": ["run", "github.com/AoManoh/openscry/cmd/openscry@v0.3.1", "mcp", "--tools", "all"],
       "env": {
         "GROK_API_URL": "https://你的-host/v1",
         "GROK_API_KEY": "你的-key",

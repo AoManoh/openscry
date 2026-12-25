@@ -2,6 +2,30 @@
 
 本文件面向 openscry 的使用者，记录每个发布版本可感知的变化。版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)，日期为 tag 推送日。
 
+## [0.3.1] - 2026-12-25
+
+修复 Firecrawl 接口失效、错误页被当成网页内容，以及 HTTP/2 上游重置请求时可能反复发送生成的问题。不改接口，也不新增配置，可以直接升级。
+
+### 修复
+
+- **Firecrawl 改用 v2 接口。** Firecrawl 官方服务在 2026-12-17 移除了 v1 接口，v0.3.0 及更早版本的 Firecrawl 网页抓取和 `extra_sources` 检索因此都返回 410。默认地址现在是 `https://api.firecrawl.dev/v2`。如果你把 `FIRECRAWL_API_URL` 设成了官方的 `/v1` 地址，请改成 `/v2` 或删除这个变量。
+- **抓取的是网页当前内容。** Firecrawl v2 默认返回两天内的缓存，openscry 会要求它重新读取网页，与使用 v1 时一致。
+- **错误页不再当成网页内容。** 目标网页返回 404、403 或 5xx 时，Firecrawl 仍报告成功并返回错误页的文字，`web_fetch` 此前会把它当成正文。现在这一级按失败处理，写明状态码，再尝试下一种抓取方式。
+- **HTTP/2 上游重置请求时不再反复发送生成。** 上游以 `PROTOCOL_ERROR` 重置请求时，Go 1.26 及更早版本的标准库会自行重发，直到请求超时，每次都可能计费；v0.3.0 及更早版本都受影响。现在只发送一次并返回错误。上游声明没有受理请求时（`REFUSED_STREAM` 或 `GOAWAY`）仍会重试，最多发送 3 次。
+- **失败原因更具体。** 补充来源检索失败时，警告写明原因，例如 `firecrawl (status 410)`；Tavily 抓取失败时给出它返回的原因，例如 `404 page not found`。
+
+### 说明
+
+- Firecrawl v2 的检索摘要可达数千字符，openscry 截短到 1200 个字符。它只出现在批量和后台任务的结果里。
+
+### 升级方法
+
+```bash
+go install github.com/AoManoh/openscry/cmd/openscry@v0.3.1
+```
+
+MCP 配置把版本号改为 `@v0.3.1` 后重启会话；`openscry version` 应输出 `openscry v0.3.1`。
+
 ## [0.3.0] - 2026-12-24
 
 修复重复计费、残缺答案和证据标注问题，并加入先检索再作答、批量与单次查询分开排队等功能。已有配置可以直接使用，但失败时的行为有两处不兼容变化。
@@ -127,6 +151,7 @@ go install github.com/AoManoh/openscry/cmd/openscry@v0.2.0
 
 MCP 配置以 `go run` 在线启动的，把 `args` 中的 `github.com/AoManoh/openscry/cmd/openscry@main`（或 `@v0.2.0-sN`）改为 `@v0.2.0` 后重启会话。升级后用 `openscry version` 确认输出 `openscry v0.2.0`。
 
+[0.3.1]: https://github.com/AoManoh/openscry/releases/tag/v0.3.1
 [0.3.0]: https://github.com/AoManoh/openscry/releases/tag/v0.3.0
 [0.2.2]: https://github.com/AoManoh/openscry/releases/tag/v0.2.2
 [0.2.1]: https://github.com/AoManoh/openscry/releases/tag/v0.2.1
