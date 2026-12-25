@@ -145,12 +145,12 @@ func WebFetchTool(svc *fetch.Service) (Tool, ToolHandler) {
 	def := Tool{
 		Name: "web_fetch",
 		Description: "Fetch a URL and return its content as structured Markdown. " +
-			"For X (Twitter), pass https://x.com/<handle> for the account's latest posts, " +
+			"For X (Twitter), pass https://x.com/<handle> for the account's latest posts (usually 12), " +
 			"https://x.com/<handle>/media for those with photos or videos, /with_replies to include replies " +
 			"to others, or a post URL for the post and its thread: each post comes with its UTC time, links, " +
 			"and direct photo and video URLs. " +
 			"This is faster and more complete than web_search for a known account or post, and free " +
-			"unless the free list is out of date, when a billed Grok X search finds the newest posts. " +
+			"unless the free list is out of date or has no media, when a billed Grok X search finds the newest posts. " +
 			"Other pages try several extractors in order (Firecrawl, Tavily, Grok, then basic HTTP); " +
 			"the tier used is reported, and on total failure the tiers tried are listed. " +
 			"Read the warnings: they flag older copies, model-generated text and partial previews. " +

@@ -261,7 +261,9 @@ func (s *Service) FetchWithTimeout(ctx context.Context, rawURL string, timeout t
 			switch {
 			case e.tier == "tavily" && gone != nil:
 				notes = append(notes, fmt.Sprintf("the page now returns HTTP %d; this is an older copy stored by Tavily", gone.status))
-			case e.tier == "tavily" && !pdf:
+			case e.tier == "tavily" && pdf:
+				notes = append(notes, "this is Tavily's copy of the PDF and may be older than the current file")
+			case e.tier == "tavily":
 				notes = append(notes, "Tavily may return an older or incomplete copy of the page; confirm recent changes, code and headings on the page itself")
 			}
 			if removed > 0 {

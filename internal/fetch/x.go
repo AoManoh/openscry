@@ -45,6 +45,7 @@ func (s *Service) readX(ctx context.Context, t xposts.Target) (*Result, error) {
 			line = &xposts.Timeline{Posts: found, UpdatedAt: time.Now().UTC()}
 			warning = "the free post services failed; these posts were looked up with a Grok X search"
 		case searchErr == nil:
+			warning = "none of the recent posts in the free list has photos or videos; these were looked up with a Grok X search"
 			if stale {
 				warning = fmt.Sprintf("the free post list was last updated %s, so the newest posts were looked up with a Grok X search", line.UpdatedAt.Format(xposts.TimeFormat))
 			}
@@ -115,8 +116,8 @@ func (s *Service) searchX(ctx context.Context, t xposts.Target) ([]xposts.Post, 
 	ids = ids[:min(len(ids), xSearchLimit)]
 	var posts []xposts.Post
 	for _, l := range s.x.Lookup(ctx, ids) {
-		if l.Post != nil && strings.EqualFold(l.Post.Author, t.Handle) {
-			posts = append(posts, *l.Post)
+		if p := l.Post; p != nil && strings.EqualFold(p.Author, t.Handle) && (!t.MediaOnly || len(p.Media) > 0) {
+			posts = append(posts, *p)
 		}
 	}
 	if len(posts) == 0 {
