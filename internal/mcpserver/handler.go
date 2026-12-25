@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,8 +36,10 @@ type Handler interface {
 // method switch. Tools are registered before Serve and never mutated after,
 // but the registry is guarded so concurrent worker reads are race-free.
 type protocolHandler struct {
-	mu          sync.RWMutex
-	tools       map[string]registeredTool
+	mu    sync.RWMutex
+	tools map[string]registeredTool
+	// order 是登记顺序。有的客户端会截断过长的工具列表，因此最常用的工具最先登记，也最先列出。
+	order       []string
 	cancels     *CancellationRegistry
 	logger      *slog.Logger
 	initialized atomic.Bool
@@ -58,6 +59,9 @@ func newProtocolHandler(cancels *CancellationRegistry, logger *slog.Logger) *pro
 func (h *protocolHandler) register(def Tool, handler ToolHandler) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if _, ok := h.tools[def.Name]; !ok {
+		h.order = append(h.order, def.Name)
+	}
 	h.tools[def.Name] = registeredTool{def: def, handler: handler}
 }
 
@@ -164,13 +168,8 @@ func (h *protocolHandler) handleCancelled(params json.RawMessage) {
 func (h *protocolHandler) toolDefs() []Tool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	names := make([]string, 0, len(h.tools))
-	for name := range h.tools {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	defs := make([]Tool, 0, len(names))
-	for _, name := range names {
+	defs := make([]Tool, 0, len(h.order))
+	for _, name := range h.order {
 		defs = append(defs, h.tools[name].def)
 	}
 	return defs
