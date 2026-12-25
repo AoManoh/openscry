@@ -20,6 +20,8 @@ func Markdown(posts []Post, full bool) string {
 		}
 		fmt.Fprintf(&b, "## @%s · %s\n%s", p.Author, p.PostedAt.Format(TimeFormat), p.URL)
 		switch {
+		case p.Repost && !p.RepostedAt.IsZero():
+			fmt.Fprintf(&b, " (reposted %s)", p.RepostedAt.Format(TimeFormat))
 		case p.Repost:
 			b.WriteString(" (repost)")
 		case p.ReplyTo != "":

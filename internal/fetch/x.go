@@ -72,7 +72,7 @@ func (s *Service) readX(ctx context.Context, t xposts.Target) (*Result, error) {
 		}
 	} else {
 		fmt.Fprintf(&b, "# @%s: latest %d %s, newest first\n\nNewest: %s. List updated: %s.\n", t.Handle, len(line.Posts), what,
-			line.Posts[0].PostedAt.Format(xposts.TimeFormat), line.UpdatedAt.Format(xposts.TimeFormat))
+			line.Posts[0].At().Format(xposts.TimeFormat), line.UpdatedAt.Format(xposts.TimeFormat))
 	}
 	if line.Replies > 0 {
 		// 有的账号近期只回复别人，不说明会被误当成停止更新。

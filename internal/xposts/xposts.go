@@ -75,11 +75,26 @@ type Post struct {
 	Views    int64     `json:"views,omitempty"`
 	ReplyTo  string    `json:"reply_to,omitempty"`
 	Repost   bool      `json:"repost,omitempty"` // 账号转发的别人的帖子
-	Quoted   *Post     `json:"quoted,omitempty"`
+	// RepostedAt 是转发的时间，零值表示接口没有给出。
+	RepostedAt time.Time `json:"-"`
+	notBefore  time.Time // 转发时间未知时的下限，只用于排序
+	Quoted     *Post     `json:"quoted,omitempty"`
 	// Article 是 X 长文。这类帖子的 Text 只有一个需要登录才能打开的链接，正文在这里。
 	Article *Article `json:"article,omitempty"`
 	// Partial 表示内容来自 vxTwitter：它会删掉正文里的链接。
 	Partial bool `json:"partial,omitempty"`
+}
+
+// At is when the post appeared on the account's page: when it was written, or
+// when the account reposted it.
+func (p Post) At() time.Time {
+	switch {
+	case !p.RepostedAt.IsZero():
+		return p.RepostedAt
+	case p.notBefore.After(p.PostedAt):
+		return p.notBefore
+	}
+	return p.PostedAt
 }
 
 // Article is the long-form text attached to a post.
@@ -333,7 +348,6 @@ func (c *Client) Timeline(ctx context.Context, t Target) (*Timeline, error) {
 					fxPosts = append(fxPosts, p)
 				}
 			}
-			newestFirst(fxPosts)
 		}()
 	}
 	if c.vx != "" {
@@ -363,6 +377,22 @@ func (c *Client) Timeline(ctx context.Context, t Target) (*Timeline, error) {
 	default:
 		return nil, joinErrors(fxErr, vxErr)
 	}
+	// FxTwitter 按转发时间排列转发的帖子，但不给出时间；vxTwitter 有时间。都没有时，至少不早于下一条。
+	repostedAt := make(map[string]time.Time)
+	for _, tweet := range profile.Tweets {
+		if p := tweet.post(); p.Repost {
+			repostedAt[p.ID] = p.RepostedAt
+		}
+	}
+	for i := len(fxPosts) - 1; i >= 0; i-- {
+		if p := &fxPosts[i]; p.Repost {
+			p.RepostedAt = repostedAt[p.ID]
+			if i+1 < len(fxPosts) {
+				p.notBefore = fxPosts[i+1].At()
+			}
+		}
+	}
+	newestFirst(fxPosts)
 	out := &Timeline{Posts: Join(fxPosts, vxPosts, 1), Replies: len(replies), Bio: profile.Bio, Protected: profile.Protected, UpdatedAt: time.Now().UTC()}
 	if !fxOK {
 		out.UpdatedAt = time.Unix(profile.FetchedOn, 0).UTC()
@@ -377,7 +407,7 @@ func Join(newer, older []Post, limit int) []Post {
 	if len(newer) == 0 {
 		return older
 	}
-	if len(older) == 0 || (len(newer) >= limit && older[0].PostedAt.Before(newer[len(newer)-1].PostedAt)) {
+	if len(older) == 0 || (len(newer) >= limit && older[0].At().Before(newer[len(newer)-1].At())) {
 		return newer
 	}
 	posts, seen := slices.Clone(newer), make(map[string]bool)
@@ -405,14 +435,14 @@ func (c *Client) complete(ctx context.Context, posts []Post) []Post {
 	for i, p := range posts {
 		if l := found[p.ID]; l.Post != nil {
 			posts[i] = *l.Post
-			posts[i].Repost, posts[i].PostedAt = p.Repost, p.PostedAt
+			posts[i].Repost, posts[i].RepostedAt = p.Repost, p.RepostedAt
 		}
 	}
 	return posts
 }
 
 func newestFirst(posts []Post) {
-	slices.SortFunc(posts, func(a, b Post) int { return b.PostedAt.Compare(a.PostedAt) })
+	slices.SortStableFunc(posts, func(a, b Post) int { return b.At().Compare(a.At()) })
 }
 
 func joinErrors(fxErr, vxErr error) error {
@@ -615,13 +645,16 @@ func (t *vxTweet) post() Post {
 	p.Name, p.Text, p.ReplyTo, p.Partial = t.Name, t.Text, t.ReplyingTo, true
 	p.Likes, p.Reposts, p.Replies = t.Likes, t.Retweets, t.Replies
 	if t.RetweetURL != nil {
-		// 编号和链接换成原帖的，发布时间保留转发时间。
-		p.Repost = true
+		// 编号、链接和发布时间换成原帖的。
+		p.Repost, p.RepostedAt = true, p.PostedAt
 		if m := repostText.FindStringSubmatch(t.Text); m != nil {
 			p.Author, p.Name = m[1], ""
 		}
 		if refs := Refs(*t.RetweetURL); len(refs) > 0 {
 			p.ID = refs[0].ID
+			if at, ok := PostedAt(p.ID); ok {
+				p.PostedAt = at
+			}
 		}
 		p.URL = postURL(p.Author, p.ID)
 	}
