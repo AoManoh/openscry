@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -372,6 +373,9 @@ func (s *Service) Search(ctx context.Context, req Request) (*Result, error) {
 	if result.XPosts, xWarning = s.checkXPosts(opCtx, answer, cited, since); xWarning != "" {
 		warnings = append(warnings, xWarning)
 	}
+	if !since.IsZero() && slices.Contains(tools, "x_search") && (len(result.XPosts) > 0 || strings.EqualFold(strings.TrimSpace(req.Platform), "x") || aboutX.MatchString(req.Platform+" "+query)) {
+		warnings = append(warnings, PartialXNewsWarning)
+	}
 	result.Elapsed = time.Since(started)
 	result.Warning = strings.Join(warnings, "; ")
 	return result, nil
@@ -399,6 +403,12 @@ const NoSourcesWarning = "the answer cites no sources and the upstream did not r
 // UncitedSearchWarningFmt 用于"检索已执行（%d 次服务端工具调用）但正文没有可
 // 解析引用"的情形，提示调用方结论有检索支撑但无法逐条溯源。
 const UncitedSearchWarningFmt = "the upstream reported %d server-side tool calls but the answer contains no parsable citations; sources cannot be traced per claim"
+
+// PartialXNewsWarning 附在限定了时间的 X 检索结果后。模型常把“没有搜到”写成“这段时间消息较少”，提示词明令
+// 禁止也压不住，而实际上往往漏掉了当天最热的消息，所以由程序固定说明。
+const PartialXNewsWarning = "the answer covers only the X posts the model's searches happened to match; if it says that little happened, that is not evidence (x_search finds more posts on a topic)"
+
+var aboutX = regexp.MustCompile(`(?i:twitter|推特|x\.com)|(?:^|[^A-Za-z0-9])X\s*上|\bon X\b`)
 
 // ExtraSourcesNotEvidenceWarning 在模型自身没有来源、但来源列表里有 extra_sources 补充项时
 // 紧跟无来源告警之后。非空的来源列表会让调用方误以为答案有据可查，必须说明这些条目只是

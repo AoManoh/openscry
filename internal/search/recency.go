@@ -28,11 +28,13 @@ func ParseRecency(raw string) (time.Duration, error) {
 	return time.Duration(n) * unit, nil
 }
 
-// recencyInstruction 把时间范围写进提示。x_search 按天过滤，网页检索没有时间参数，都要靠模型取舍。
+// recencyInstruction 把时间范围写进提示。x_search 的日期参数只能精确到天，超出范围的帖子照样计费，因此给出
+// 检索式里能用的秒数。网页检索没有时间参数，要靠模型取舍。
 func recencyInstruction(since time.Time, recency time.Duration) string {
 	return fmt.Sprintf("\n\nTime range: only report items published at or after %s (the last %s). "+
-		"Give the publication time of each item. If little or nothing falls in this range, say so; do not fill up with older items.",
-		since.Format("2006-01-02 15:04 UTC"), formatRecency(recency))
+		"In X keyword queries write this as since_time:%d. Give the publication time of each item. "+
+		"If your searches find nothing in this range, say what you searched. Do not write that there was little news or that the period was quiet: a search cannot show that. Do not fill up with older items.",
+		since.Format("2006-01-02 15:04 UTC"), formatRecency(recency), since.Unix())
 }
 
 func formatRecency(d time.Duration) string {
