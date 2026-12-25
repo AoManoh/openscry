@@ -108,7 +108,7 @@ func (s *Service) checkXPosts(ctx context.Context, answer string, cited []source
 		notes = append(notes, fmt.Sprintf("%d of %d X links in this answer have problems, see the X posts list", problems, len(refs)))
 	}
 	if unread > 0 {
-		notes = append(notes, fmt.Sprintf("%d X posts could not be read to check author and content; their times are still exact", unread))
+		notes = append(notes, fmt.Sprintf("%d X links could not be checked: the post data services did not answer", unread))
 	}
 	return posts, strings.Join(notes, "; ")
 }

@@ -54,6 +54,8 @@ func (s *Service) readX(ctx context.Context, t xposts.Target) (*Result, error) {
 			return nil, fmt.Errorf("%w; x search: %w", err, searchErr)
 		case stale:
 			warning = fmt.Sprintf("this list was last updated %s and could not be refreshed; newer posts may be missing", line.UpdatedAt.Format(xposts.TimeFormat))
+		default:
+			warning = "only the recent posts in the free list were checked; older ones could not be looked up with a Grok X search"
 		}
 	}
 

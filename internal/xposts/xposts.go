@@ -10,6 +10,7 @@
 package xposts
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,7 +46,7 @@ var ErrNotFound = errors.New("not found (deleted, protected, or a wrong link)")
 
 var (
 	// vxTwitter 找不到帖子时返回 200 和一个网页。
-	errNoJSON = errors.New("no JSON in the response")
+	errWebPage = errors.New("a web page instead of data")
 	// 接口改了格式、内容不完整或缺少帖子。属于接口故障，不能说成帖子不存在。
 	errUnexpected = errors.New("unexpected response")
 )
@@ -228,7 +229,7 @@ func (c *Client) Post(ctx context.Context, id string) (*Post, error) {
 		}
 	}
 	// 服务出故障时也可能返回 404，两家都没有才算不存在。
-	if (c.fx == "" || errors.Is(fxErr, ErrNotFound)) && (c.vx == "" || errors.Is(vxErr, ErrNotFound) || errors.Is(vxErr, errNoJSON)) {
+	if (c.fx == "" || errors.Is(fxErr, ErrNotFound)) && (c.vx == "" || errors.Is(vxErr, ErrNotFound) || errors.Is(vxErr, errWebPage)) {
 		return nil, ErrNotFound
 	}
 	return nil, joinErrors(fxErr, vxErr)
@@ -343,10 +344,18 @@ func (c *Client) Timeline(ctx context.Context, t Target) (*Timeline, error) {
 				Results []fxStatus `json:"results"`
 			}
 			fxErr = c.get(ctx, c.fx+"/2/profile/"+t.Handle+list, &out)
+			usable := 0
 			for _, s := range out.Results {
-				if p := s.post(); s.valid() && wanted(p) {
+				if !s.valid() {
+					continue
+				}
+				usable++
+				if p := s.post(); wanted(p) {
 					fxPosts = append(fxPosts, p)
 				}
+			}
+			if fxErr == nil && usable == 0 && len(out.Results) > 0 {
+				fxErr = errUnexpected
 			}
 		}()
 	}
@@ -357,10 +366,18 @@ func (c *Client) Timeline(ctx context.Context, t Target) (*Timeline, error) {
 			if vxErr = c.get(ctx, c.vx+"/"+t.Handle+"?with_tweets=true", &profile); vxErr != nil {
 				return
 			}
+			usable := 0
 			for _, tweet := range profile.Tweets {
-				if p := tweet.post(); tweet.valid() && wanted(p) {
+				if !tweet.valid() {
+					continue // 已删除等不完整的条目
+				}
+				usable++
+				if p := tweet.post(); wanted(p) {
 					vxPosts = append(vxPosts, p)
 				}
+			}
+			if usable == 0 && len(profile.Tweets) > 0 {
+				vxErr = errUnexpected
 			}
 			newestFirst(vxPosts)
 			vxPosts = c.complete(ctx, vxPosts)
@@ -482,11 +499,11 @@ func (c *Client) get(ctx context.Context, address string, out any) error {
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(out)
-	if syntax := (*json.SyntaxError)(nil); errors.As(err, &syntax) {
-		return errNoJSON
-	}
-	if err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	switch {
+	case bytes.HasPrefix(bytes.TrimSpace(body), []byte("<")):
+		return errWebPage
+	case err != nil || json.Unmarshal(body, out) != nil:
 		return errUnexpected
 	}
 	return nil
